@@ -296,14 +296,13 @@ body.dark .toast{background:rgba(241,242,244,.94);color:#16181A}
 
 /* ---------- 时钟：图1 是深色霓虹图 → 数字＝白色半透明磨砂玻璃（canvas 糊图 + background-clip:text，不用 mask / backdrop-filter） ---------- */
 .p1top{flex:0 0 auto}
-#clk{position:relative;height:134px;border-radius:26px;overflow:hidden;background-size:cover;background-position:center 50%;background-repeat:no-repeat;box-shadow:0 12px 26px rgba(0,0,0,.32),inset 0 0 0 1px rgba(255,255,255,.16)}
-#clk .dg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:62px;font-weight:600;letter-spacing:2px;font-variant-numeric:tabular-nums;color:#20242A;
-  text-shadow:0 1px 0 rgba(255,255,255,.65),0 2px 16px rgba(255,255,255,.55)}
-#clk .sub{position:absolute;left:0;right:0;bottom:11px;text-align:center;font-size:11.5px;letter-spacing:2px;color:rgba(28,32,38,.82);text-shadow:0 1px 6px rgba(255,255,255,.75)}
+#clk{position:relative;height:134px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:none;box-shadow:none;overflow:visible}
+#clk .dg{position:static;font-size:58px;font-weight:600;letter-spacing:2px;font-variant-numeric:tabular-nums;color:rgba(120,126,134,.62);background:rgba(255,255,255,.16);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-radius:26px;padding:8px 28px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),0 6px 20px rgba(20,22,26,.06);text-shadow:0 1px 1px rgba(255,255,255,.4)}
+#clk .sub{position:static;left:auto;right:auto;bottom:auto;margin:0;font-size:12px;letter-spacing:2px;color:rgba(92,98,106,.72);text-shadow:0 1px 6px rgba(255,255,255,.6)}
 
 /* ---------- 小组件 ---------- */
-.p1bot{flex:1;display:flex;align-items:flex-end;gap:14px;padding-bottom:6px}
-#wdg{position:relative;flex:0 0 43%;aspect-ratio:1/1;border-radius:24px;overflow:hidden;background-size:cover;background-position:center;box-shadow:0 12px 26px rgba(20,22,26,.18),inset 0 0 0 1px rgba(255,255,255,.85);display:flex;flex-direction:column;justify-content:space-between;padding:13px 14px;color:#22262A;cursor:pointer}
+.p1bot{flex:1;display:flex;align-items:flex-start;align-content:flex-end;flex-wrap:wrap;gap:14px;padding-bottom:6px}
+#wdg{position:relative;flex:0 0 43%;align-self:flex-start;aspect-ratio:1/1;border-radius:24px;overflow:hidden;background-size:cover;background-position:center;box-shadow:0 12px 26px rgba(20,22,26,.18),inset 0 0 0 1px rgba(255,255,255,.85);display:flex;flex-direction:column;justify-content:space-between;padding:13px 14px;color:#22262A;cursor:pointer}
 #wdg .wt{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
 #wdg .wt svg{width:17px;height:17px}
 #wdg .wt b{font-size:19px;font-weight:600;margin-left:auto}
@@ -2334,7 +2333,7 @@ function renderHome(){
   $("#home").innerHTML=
     '<div id="pages">'+
       '<div class="pg">'+
-        '<div class="p1top"><div id="clk" style="background-image:url('+ASSET.clock+')">'+
+        '<div class="p1top"><div id="clk">'+
           '<div class="dg"></div><div class="sub"></div></div></div>'+
         '<div class="p1bot"><div id="wdg" style="background-image:url('+ASSET.widget+')">'+widgetHTML()+'</div>'+
         '<div id="rec">'+rec+'</div></div>'+
@@ -2398,12 +2397,6 @@ function paintClock(){
   if(dg)dg.textContent=t;
   var sb=$(".sub",el);
   if(sb)sb.textContent=(d.getMonth()+1)+" 月 "+d.getDate()+" 日 · "+WD2[d.getDay()];
-  if(!dg)return;
-  blurURL(ASSET.clock,function(u){
-    if(!u||dg._bg===u)return;
-    dg._bg=u;
-    dg.style.backgroundImage="linear-gradient(180deg,rgba(255,255,255,.95),rgba(255,255,255,.78) 55%,rgba(255,255,255,.92)),url("+u+")";
-  });
 }
 
 /* ---------- 天气 + 小组件 ---------- */
