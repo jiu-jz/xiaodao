@@ -498,6 +498,8 @@ html,body{overscroll-behavior:none;touch-action:manipulation}
 .sbar .bch{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-style:normal;font-size:8px;line-height:1;color:var(--card);mix-blend-mode:difference}
 /* 人间游：群聊 + 「说」小球 */
 .chatwrap{position:relative}
+/* 修：手机上长按气泡被系统文本选择/长按菜单抢走，导致自定义长按菜单"按不动"——关闭气泡的原生选择与 callout（复制改由长按菜单提供） */
+.bub{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .saybtn{position:absolute;right:16px;bottom:96px;z-index:6;width:48px;height:48px;border-radius:50%;border:none;background:var(--card);color:var(--sub);box-shadow:0 3px 12px var(--sh),inset 0 0 0 1.5px var(--line);font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:transform .15s,background .2s,color .2s,box-shadow .2s}
 .saybtn:active{transform:scale(.9)}
 .saybtn.on{background:var(--acc);color:var(--acc-ink);box-shadow:0 0 0 5px var(--acc),0 4px 16px var(--sh);animation:saypulse 1.1s ease-in-out infinite}
@@ -2178,6 +2180,24 @@ function setDark(v){
   };
 })();
 
+/* ---------- 长按更稳：加大抖动容忍、缩短触发时间、处理 touchcancel ---------- */
+/* 真机上手指轻微移动很常见，旧版阈值 10px 太严导致长按一直被取消；这里放宽到 18px。 */
+if(typeof bindLP==="function"){
+  bindLP=function(root,sel,fn){
+    var tm=0,moved=0,sx=0,sy=0;
+    function clr(){if(tm){clearTimeout(tm);tm=0}}
+    root.addEventListener("touchstart",function(e){var t=e.target.closest(sel);if(!t)return;moved=0;var p=e.touches[0];if(!p)return;sx=p.clientX;sy=p.clientY;
+      tm=setTimeout(function(){if(!moved){navigator.vibrate&&navigator.vibrate(12);window.__lpAt=Date.now();fn(t)}},450)},{passive:true});
+    root.addEventListener("touchmove",function(e){var p=e.touches[0];if(!p)return;if(Math.abs(p.clientX-sx)+Math.abs(p.clientY-sy)>18){moved=1;clr()}},{passive:true});
+    root.addEventListener("touchend",clr);
+    root.addEventListener("touchcancel",clr);
+    root.addEventListener("contextmenu",function(e){var t=e.target.closest(sel);if(t){e.preventDefault();clr();fn(t)}});
+    root.addEventListener("mousedown",function(e){var t=e.target.closest(sel);if(!t)return;moved=0;tm=setTimeout(function(){if(!moved){window.__lpAt=Date.now();fn(t)}},600)});
+    root.addEventListener("mouseup",clr);
+    root.addEventListener("dragstart",function(){moved=1});
+  };
+}
+
 /* ---------- 人间游：纯线上聊天规则 + 共享同一世界观 ---------- */
 var IM_CHAT_RULE="【线上聊天模式·最高优先级】这是手机上真实的一对一即时聊天。你只输出「要发出去的那条消息」的文字本身：绝对不要写动作、神态、心理活动、旁白、场景或分镜描写；不要用星号 * 、括号（）、「（笑了笑）」这类舞台提示；不要叙述，不要自问自答，不要一次扮演多个人。像真人用手机打字：口语、自然、符合你的人设，可少量用表情或语气词。";
 function imSharedLore(){
@@ -2234,6 +2254,7 @@ function paintSBar(){
 (function(){
   if(typeof VIEWS!=="object"||!VIEWS.chat)return;
   var _vc=VIEWS.chat;
+  var _va=VIEWS.chat.after;   // 必须在覆盖 VIEWS.chat 之前捕获，否则 .after 会丢失（长按/输入框自增高/首屏滚动都没了）
   VIEWS.chat=function(sid){
     var s=sessById(sid);
     if(s&&s.group&&MODE==="im")return groupChatHTML(s);
@@ -2244,7 +2265,6 @@ function paintSBar(){
     }
     return html;
   };
-  var _va=VIEWS.chat.after;
   VIEWS.chat.after=function(el,sid){
     if(_va)_va.call(this,el,sid);
     if(SPEAK.on&&SPEAK.sid!==sid)stopSpeak();
