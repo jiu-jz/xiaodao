@@ -2095,7 +2095,7 @@ function newChatMenu(){sheet([{t:"新建角色",k:"nc"},{t:"新建对话（选�
 </script>
 <script>
 "use strict";
-var APP_VER="xd-island-v13";   // 与 sw.js 的 VER 保持一致，用于确认已安装版本是否更新
+var APP_VER="xd-island-v14";   // 与 sw.js 的 VER 保持一致，用于确认已安装版本是否更新
 /* =========================================================
    黑白 + 低饱和马卡龙 · 系统层（桌面 / 锁屏 / 密码 / 小组件 / 新 App）
    ========================================================= */
@@ -2996,6 +2996,16 @@ VIEWS.im.after=function(el){
     sheet._m={p:function(){s.pinned=!s.pinned;save();renderView(false)},
       r:function(){panelEdit("会话名称",s.title||"",function(v){s.title=v;save();renderView(false)})},
       d:function(){confirmDo("删除「"+(s.title||displayNameOf(charById(s.charId),s))+"」？",function(){dropSess(s.id)})}};
+  });
+  bindLP(el,"[data-mo]",function(row){
+    var m=momById(row.dataset.mo);if(!m)return;
+    var who=m.kind==="char"?(momWhoChar(m.cid).name||"TA"):(momMe().name||"我");
+    sheet([{t:"删除这条动态",d:1,k:"d"}]);
+    sheet._m={d:function(){confirmDo("删除「"+who+"」的这条动态？",function(){
+      S.moments=(S.moments||[]).filter(function(x){return x.id!==m.id});
+      if(S.mem&&m.cid&&m.kind==="char")memAdd(m.cid,"朋友圈","（这条动态被「我」删掉了）");
+      save();renderView(false);toast("已删除");
+    })}};
   });
   el.onclick=function(e){
     if(lpIgn())return;
@@ -4289,19 +4299,26 @@ function gameSayPrompt(g,c){
   if(typeof memDigest==="function"&&c.id){var md=memDigest(c.id);if(md)out+="\n【你的近期记忆（跨所有场景，保持一致别矛盾）】\n"+md;}
   return out;
 }
-/* 游戏里 TA 的台词：先用固定句占位，有 API Key 时再用 AI 按人设现编覆盖 */
+/* 游戏里 TA 的台词：占位句只作为 AI 的语气/时机种子，有 Key 时用 AI 现编覆盖（流式累加，只更新这一条气泡） */
 function gTaSay(g,pool,sp,cid){
-  var text=pick(pool);
-  var e={k:"say",w:"ta",t:text,sp:sp||null};
+  var seed=pick(pool);
+  var e={k:"say",w:"ta",t:seed,sp:sp||null};
   g.log.push(e);if(g.log.length>500)g.log.splice(0,g.log.length-500);
+  e.gi=g.log.length-1;
   var c=(cid?gChar(cid):null)||(sp&&sp.cid?gChar(sp.cid):null)||(sp&&sp.name&&charByName?charByName(sp.name):null)||gChar(g.charId);
   if(c&&c.persona&&S.settings&&S.settings.apiKey){
     var ctx=[{role:"system",content:gameSayPrompt(g,c)},
-      {role:"user",content:"（游戏里 TA 刚说了一句：「"+text+"」。保持同样的意思和时机，用 TA 的人设把它重说一句，不超过 24 字，只输出这句话本身）"}];
-    aiCall(ctx,function(d){if(d){e.t=d;refreshGLog(g,c)}}).then(function(){if(e.t&&e.t!==text&&c.id&&typeof memAdd==="function")memAdd(c.id,"游戏",e.t)}).catch(function(){});
+      {role:"user",content:"（游戏里 TA 刚想了一句：「"+seed+"」。保持同样的意思和时机，用 TA 的人设把它重说一句，不超过 24 字，只输出这句话本身）"}];
+    var acc="";
+    aiCall(ctx,function(d){if(d){acc+=d;e.t=acc;gBubUpdate(e)}})
+      .then(function(full){if(full)e.t=full;gBubUpdate(e);if(c.id&&typeof memAdd==="function")memAdd(c.id,"游戏",e.t)})
+      .catch(function(){e.t=seed;gBubUpdate(e)});
+  }else{
+    e.t="（在「设置」里填 API Key 后，TA 才会边玩边说话）";
   }
   return e;
 }
+function gBubUpdate(e){var b=$("#glog [data-gi='"+e.gi+"'] .bub");if(b)b.innerHTML=fmtBub(e.t)}
 function rollD(){return 1+Math.floor(Math.random()*6)}
 function colName(i){return "ABCDEFGHIJKLM"[i]}
 function cellName(i){return colName(i%13)+(Math.floor(i/13)+1)}
@@ -4408,9 +4425,10 @@ function goPlace(g,i){
   g.turn=me?"ta":"me";
   gTurnSep(g,me?"TA 的回合":"你的回合");
   save();
+  goRepaint(g);
   if(!g.over){
-    if(me)setTimeout(function(){goTaMove(g.id)},120);
-    else if(Math.random()<.34)setTimeout(function(){goTaQuip(g.id)},420);
+    if(me)setTimeout(function(){goTaMove(g.id)},90);
+    else if(Math.random()<.34)setTimeout(function(){goTaQuip(g.id)},320);
   }
 }
 function goEndGame(g,winner){
@@ -4421,7 +4439,7 @@ function goEndGame(g,winner){
     var c=gChar(g.charId)||{};
     gLog(g,"op","sys","<b>三局赛结束 "+s.me+":"+s.ta+(s.dr?"（平 "+s.dr+"）":"")+"</b> —— "+(g.result==="me"?"你赢了这场":(g.result==="ta"?(gName(c))+"赢了这场":"这场算平手")));
     if(g.bet.on)gLog(g,"op","sys",betSettle(g));
-    gDigest(g);save();
+    gDigest(g);save();goRepaint(g);
     return;
   }
   s.n++;
@@ -4429,18 +4447,17 @@ function goEndGame(g,winner){
   goStart(g);
   gLog(g,"op","sys","—— 第 "+s.n+" 局 · "+(g.first==="me"?"你先手":"TA 先手")+" ——");
   gTurnSep(g,g.first==="me"?"你的回合":"TA 的回合");
-  save();
-  if(g.first==="ta")setTimeout(function(){goTaMove(g.id)},420);
+  save();goRepaint(g);
+  if(g.first==="ta")setTimeout(function(){goTaMove(g.id)},320);
 }
 function goTaMove(gid){
   var g=gById(gid);if(!g||g.over||g.turn!=="ta"||!g.board)return;
-  g.thinking=true;renderView(false);
+  g.thinking=true;goRepaint(g);
   setTimeout(function(){
     var g2=gById(gid);if(!g2||g2.over||g2.turn!=="ta")return;
     g2.thinking=false;
-    goPlace(g2,goBest(g2.board,2));
-    renderView(false);scrollGLog();
-  },160+Math.floor(Math.random()*260));
+    goPlace(g2,goBest(g2,2));
+  },90+Math.floor(Math.random()*130));
 }
 function goTaQuip(gid){
   var g=gById(gid);if(!g||g.over)return;
@@ -4448,7 +4465,20 @@ function goTaQuip(gid){
   var pool=["堵我？","（指尖敲了敲棋盘）你走快点。","这块我留着呢。","看什么看，下你的。","我这步你没看出来吧。","（把玩手里的棋子）轮到你了。"];
   if(last&&last.k==="say"&&last.w==="ta")pool=pool.filter(function(x){return x!==last.t});
   gTaSay(g,pool);
-  save();renderView(false);scrollGLog();
+  save();gPaintLog(g);
+}
+function goScoreInner(g,c){return '<span class="'+(g.series.me>g.series.ta?"on":"")+'">你 '+g.series.me+'</span>'
+  +'<em>第 '+g.series.n+' 局 · '+(g.first==="me"?"你先手":"TA 先手")+(g.over?" · 已结束":"")+'</em>'
+  +'<span class="'+(g.series.ta>g.series.me?"on":"")+'">'+esc(gName(c))+' '+g.series.ta+'</span>'}
+function goHintInner(g,c){return g.over?'这局已经打完了，点右上角 ⋯ 可以重开或退出'
+  :((g.turn==="ta"||g.thinking)?esc(gName(c))+"正在想棋子…":'轮到你 · 点交叉线落子')}
+function gPaintLog(g){var c=gChar(g.charId)||{};refreshGLog(g,c);scrollGLog()}
+function goRepaint(g){
+  var c=gChar(g.charId)||{};
+  var a=$("#gob");if(a)a.innerHTML=goSVG(g);
+  a=$("#gsc");if(a)a.innerHTML=goScoreInner(g,c);
+  a=$("#ghint");if(a)a.innerHTML=goHintInner(g,c);
+  gPaintLog(g);
 }
 function goSVG(g){
   var W=(GN-1)*GCELL+GPAD*2,s="";
@@ -4500,12 +4530,9 @@ VIEWS.game=function(id){
         +'<div style="font-size:12.5px;color:var(--sub);margin-top:6px;line-height:1.7">13×13 · 三局两胜 · 每局换先手<br>下满没有五连算平手</div>'
         +'<button class="btnBig" style="margin-top:16px" onclick="gKickId(\''+g.id+'\')">掷骰定先后手</button></div>';
     }else{
-      var sc='<div class="gsc"><span class="'+(g.series.me>g.series.ta?"on":"")+'">你 '+g.series.me+'</span>'
-        +'<em>第 '+g.series.n+' 局 · '+(g.first==="me"?"你先手":"TA 先手")+(g.over?" · 已结束":"")+'</em>'
-        +'<span class="'+(g.series.ta>g.series.me?"on":"")+'">'+esc(gName(c))+' '+g.series.ta+'</span></div>';
-      top=sc+'<div class="gob" id="gob">'+goSVG(g)+'</div>'
-        +(g.over?'<div class="ghint">这局已经打完了，点右上角 ⋯ 可以重开或退出</div>'
-          :(g.turn==="ta"||g.thinking?'<div class="ghint">'+esc(gName(c))+"正在想棋子…</div>":'<div class="ghint">轮到你 · 点交叉线落子</div>'));
+      top='<div class="gsc" id="gsc">'+goScoreInner(g,c)+'</div>'
+        +'<div class="gob" id="gob">'+goSVG(g)+'</div>'
+        +'<div class="ghint" id="ghint">'+goHintInner(g,c)+'</div>';
     }
   }else{
     top='<div class="gready"><div style="font-size:15px;font-weight:600">'+(GNAME[g.kind]||"游戏")+'</div>'
@@ -4523,14 +4550,14 @@ VIEWS.game=function(id){
 };
 function gLogHTML(g,c){
   var out=[];
-  g.log.forEach(function(m){
+  g.log.forEach(function(m,idx){
     if(m.k==="sep"){out.push('<div class="tsep"><span>'+esc(m.t)+"</span></div>");return}
     if(m.k==="op"){out.push('<div class="lg">'+m.t+"</div>");return}
     if(m.k==="say"){
       var me=m.w==="me";
       var spc=m.sp?{name:m.sp.name,avatar:m.sp.av}
         :(me?{name:meName(c)||"我",avatar:(c.me||{}).avatar||S.meAvatar}:c);
-      out.push('<div class="msg'+(me?" me":"")+'">'+avatarTag(spc)
+      out.push('<div class="msg'+(me?" me":"")+'" data-gi="'+idx+'">'+avatarTag(spc)
         +'<div class="bub">'+fmtBub(m.t)+'</div></div>');
       return;
     }
@@ -4568,7 +4595,7 @@ VIEWS.game.after=function(el,id){
       if(x<0||x>=GN||y<0||y>=GN)return;
       var i=y*GN+x;
       if(g.board[i]){toast("这个点已经有子了");return}
-      goPlace(g,i);renderView(false);scrollGLog();
+      goPlace(g,i);
     };
   }
   var sn=$("#gsend",el),ta=$("#ginp",el);
@@ -4582,17 +4609,17 @@ function gSay(g,ta){
   ta.value="";ta.style.height="auto";
   if(g.kind==="mono"){
     gLog(g,"say","me",v,{name:"我",av:(S.meAvatar||""),ini:"我"});
-    save();renderView(false);scrollGLog();return;
+    save();gPaintLog(g);return;
   }
   if(g.kind==="fly"||g.kind==="q20"){
     gLog(g,"say","me",v,{name:"我",av:(S.meAvatar||""),ini:"我"});
-    save();renderView(false);scrollGLog();return;
+    save();gPaintLog(g);return;
   }
   gLog(g,"say","me",v);
   gTaSay(g,g.over
     ?["不打了，洗牌。","你刚那句没听见，再说一遍。","（把棋子一颗颗收回去）"]
     :["专心点。","你先下完这步再说话。","（没抬头）嗯。","你一说我就乱了，负责。","棋桌上别聊天。"]);
-  save();renderView(false);scrollGLog();
+  save();gPaintLog(g);
 }
 function scrollGLog(){var b=$("#glog");if(b)b.scrollTop=b.scrollHeight}
 function gExit(){
