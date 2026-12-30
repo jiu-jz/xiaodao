@@ -766,6 +766,17 @@ html,body{overscroll-behavior:none;touch-action:manipulation}
 .fpop{display:flex;align-items:center;gap:10px;background:var(--field);border-radius:12px;padding:12px;margin:12px 0}
 .fpop .fav{width:40px;height:40px;flex:0 0 40px;font-size:16px}
 
+/* ===== 时间戳 / 加载占位 / 日记 ===== */
+.row .rt{flex:0 0 auto;align-self:flex-start;font-size:11px;color:var(--sub);margin-top:2px;white-space:nowrap}
+.tsplit{text-align:center;font-size:11px;color:var(--sub);opacity:.75;margin:10px 0;letter-spacing:.3px}
+.tsys{text-align:center;font-size:11.5px;color:var(--sub);background:var(--line);border-radius:10px;padding:5px 12px;margin:12px auto;max-width:78%;line-height:1.5}
+.mpend,.fpend{display:inline-block;font-size:12.5px;color:var(--sub);font-style:italic}
+.fpend{font-size:13px}
+.dlist{margin-top:12px}
+.dcard{padding:14px 16px;margin-bottom:12px}
+.dcard .dh{font-size:11.5px;color:var(--sub);margin-bottom:8px;letter-spacing:.3px}
+.dcard .dtxt{font-size:14.5px;line-height:1.9;color:var(--ink);white-space:pre-wrap;word-break:break-word}
+
 </style>
 </head>
 <body>
@@ -2084,7 +2095,7 @@ function newChatMenu(){sheet([{t:"新建角色",k:"nc"},{t:"新建对话（选�
 </script>
 <script>
 "use strict";
-var APP_VER="xd-island-v12";   // 与 sw.js 的 VER 保持一致，用于确认已安装版本是否更新
+var APP_VER="xd-island-v13";   // 与 sw.js 的 VER 保持一致，用于确认已安装版本是否更新
 /* =========================================================
    黑白 + 低饱和马卡龙 · 系统层（桌面 / 锁屏 / 密码 / 小组件 / 新 App）
    ========================================================= */
@@ -2156,7 +2167,85 @@ function ensure(){
   if(!S.forum)S.forum={alias:null,posts:[],fillAt:0,seq:1,reflowed:{}};
   if(!S.forum.posts)S.forum.posts=[];
   if(!S.forum.reflowed)S.forum.reflowed={};
+  if(!S.mem)S.mem={};          // 跨场景共享记忆：每个角色一条滚动日志
+  if(!S.diary)S.diary={};      // 角色日记（AI 生成）
   save();
+}
+
+/* ============ 统一 AI 层：世界上下文 + 共享记忆 + 台词生成 ============ */
+/* 所有「言论」内容（聊天/朋友圈/查手机/游戏/日记/论坛/群聊/毛茸茸）都走这里，
+   按「人设 + 与我的关系 + 当前时间天气 + 该角色的跨场景共享记忆」生成；没填 Key 时回调 null，
+   由调用方显示「需要先在设置里填 API Key」的提示，不再使用任何写死的示例文案。 */
+function dayPart(h){return h<5?"凌晨":h<8?"清晨":h<11?"上午":h<13?"中午":h<17?"下午":h<19?"傍晚":h<22?"晚上":"深夜"}
+function worldCtx(){
+  var d=new Date(),h=d.getHours(),wk=["周日","周一","周二","周三","周四","周五","周六"][d.getDay()];
+  var w=S.weather||{},wt="";
+  if(w.text)wt="，"+(w.city||S.settings.city||"")+"现在"+w.text+"、约"+(w.temp!=null?Math.round(w.temp):"?")+"°";
+  return (d.getMonth()+1)+"月"+d.getDate()+"日 "+wk+" "+dayPart(h)+"（"+h+":"+pad(d.getMinutes())+"）"+wt;
+}
+function relCtx(c){
+  var aff=affOf(c),me=momMe();
+  return "对方是「我」："+(me.name||"我")+"。我和TA：好感度 "+aff+"%"
+    +(isLover(c)?"，已确认关系（恋人）":(aff>=80?"，比较亲近":"，还在了解"))
+    +(c.note?("，我私下给TA的备注是「"+c.note+"」"):"")
+    +(c.nick?("，TA对外网名是 @"+c.nick):"");
+}
+function agoShort(ts){var m=Math.floor((Date.now()-ts)/60000);if(m<1)return"刚刚";if(m<60)return m+"分钟前";var h=Math.floor(m/60);if(h<24)return h+"小时前";return Math.floor(h/24)+"天前"}
+function memAdd(cid,surface,text){
+  if(!cid||!text)return;
+  if(!S.mem)S.mem={};
+  var a=S.mem[cid]||(S.mem[cid]=[]);
+  a.push({ts:Date.now(),s:surface,t:String(text).replace(/\s+/g," ").slice(0,140)});
+  if(a.length>80)a.splice(0,a.length-80);
+}
+function memDigest(cid,n){
+  var a=(S.mem&&S.mem[cid])||[];if(!a.length)return"";
+  return a.slice(-(n||14)).map(function(x){return"["+agoShort(x.ts)+"·"+x.s+"] "+x.t}).join("\n");
+}
+function memSays(cid){var a=(S.mem&&S.mem[cid])||[];return a.filter(function(x){return x.s==="朋友圈"||x.s==="日记"||x.s==="论坛"}).map(function(x){return x.t})}
+/* 核心：给一个角色（或伪人设对象）按场景生成一段内容。opts:{mem:记忆归属cid, sys:额外系统提示, json:要JSON} */
+function aiSay(c,surface,task,cb,opts){
+  opts=opts||{};
+  if(!c){cb(null);return}
+  var persona=c.persona||"";
+  var sys="你现在扮演「"+(c.name||"TA")+"」。人设："+(persona||"（未填写，按一个有血有肉的普通人）")+"。"
+    +(c.id?relCtx(c):"（"+(c.name||"TA")+"是一个与「我」没有直接关系的旁观者/网友）")
+    +"\n此刻的时间与天气："+worldCtx()
+    +"\n当前场景是「"+surface+"」。"+(opts.sys||"")
+    +"\n任务："+task
+    +"\n要求：只输出内容本身；符合人设、语气与当下情境；不要复述本提示；不要加名字前缀或引号包裹整段；不要和下面记忆里你说过的话重复。";
+  var msgs=[{role:"system",content:sys}];
+  var mcid=opts.mem!==undefined?opts.mem:(c.id||null);
+  var md=mcid?memDigest(mcid):"";
+  if(md)msgs.push({role:"system",content:"【你跨聊天/朋友圈/游戏/查手机/日记/论坛/群聊/毛茸茸的近期记忆，都是你亲历的，请保持一致、别矛盾、别重复】\n"+md});
+  msgs.push({role:"user",content:"（现在按上面的场景与任务生成，直接给结果）"});
+  aiCall(msgs).then(function(t){
+    t=(t||"").trim();
+    if(!t){cb(null);return}
+    if(mcid)memAdd(mcid,surface,t);
+    cb(t);
+  }).catch(function(){cb(null)});
+}
+/* 需要结构化 JSON 时用：让模型只回 JSON，解析失败回 null */
+function aiSayJSON(c,surface,task,cb,opts){
+  opts=opts||{};opts.sys=(opts.sys||"")+"\n只输出一个合法 JSON 对象，不要 markdown 代码块、不要多余文字。";
+  aiSay(c,surface,task+"（把结果放进 JSON 对象里）",function(t){
+    if(!t){cb(null);return}
+    var m=String(t).match(/\{[\s\S]*\}/);
+    if(!m){cb(null);return}
+    try{cb(JSON.parse(m[0]))}catch(e){cb(null)}
+  },opts);
+}
+/* 把「时间天气 + 共享记忆」注入单聊上下文（复用 base 的 buildCtx） */
+if(typeof buildCtx==="function"){
+  var _buildCtx=buildCtx;
+  buildCtx=function(c,s,tail){
+    var ctx=_buildCtx(c,s,tail);
+    if(ctx[0]&&ctx[0].role==="system")ctx[0].content+="\n\n【此刻时间与天气】"+worldCtx()+"。请在语气与内容里自然体现（如该吃饭/该睡了/下雨了关心一下），别生硬复述。";
+    var md=c&&c.id?memDigest(c.id):"";
+    if(md)ctx.splice(1,0,{role:"system",content:"【你和TA在其它场景（朋友圈/游戏/查手机/日记/论坛/群聊/毛茸茸）里的共同记忆，请保持一致、别矛盾、别当没发生过】\n"+md});
+    return ctx;
+  };
 }
 
 /* ---------- 主题 / 壁纸（写死，不可改；深色模式在「设置」里切） ---------- */
@@ -2282,6 +2371,38 @@ function paintSBar(){
   };
 })();
 
+/* ===== 时间戳：单聊 / 群聊按 间隔>20分钟 或 跨小时 或 跨天 插时间条；系统消息居中 ===== */
+function agoLabel(ts){
+  var d=new Date(ts),n=new Date(),hm=d.getHours()+":"+pad(d.getMinutes());
+  if(d.toDateString()===n.toDateString())return hm;
+  var y=new Date(n.getTime()-86400000);
+  if(d.toDateString()===y.toDateString())return "昨天 "+hm;
+  return (d.getMonth()+1)+"月"+d.getDate()+"日 "+hm;
+}
+function needSplit(prev,cur){
+  if(prev==null||!prev)return true;if(!cur)return false;
+  if(cur-prev>20*60000)return true;
+  var a=new Date(prev),b=new Date(cur);
+  if(a.toDateString()!==b.toDateString())return true;
+  return a.getHours()!==b.getHours();
+}
+if(typeof msgsHtml==="function"){
+  msgsHtml=function(s,c){
+    if(!s.msgs.length)return '<div style="padding:60px 20px;text-align:center;color:var(--sub);font-size:14px;line-height:1.8">这是新会话<br>你先开口，或让 TA 先说</div>';
+    c=c||charById(s.charId)||{};
+    var out="",prev=null;
+    s.msgs.forEach(function(m){
+      if(m.sys){out+='<div class="tsys">'+esc(m.content)+'</div>';return}
+      var t=m.ts||0;
+      if(needSplit(prev,t)){out+='<div class="tsplit">'+agoLabel(t)+'</div>';prev=t}
+      var me=m.role==="user",on=MODE==="im"&&selOf(s).indexOf(m.id)>=0;
+      out+='<div class="msg'+(me?" me":"")+(on?" msel":"")+'" data-m="'+m.id+'">'+avatarTag(me?{name:meName(c)||"我",avatar:(c.me||{}).avatar}:c)+
+       '<div class="bub">'+fmtBub(m.content)+'</div>'+(on?'<span class="mk">✓</span>':"")+'</div>';
+    });
+    return out;
+  };
+}
+
 /* ============ 人间游：群聊 + 「认识」关系 + 「说」小球 ============ */
 if(typeof IC==="object"&&!IC.users){IC.users='<circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 19c0-3 2.6-5 5.5-5s5.5 2 5.5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M16 5.2A3.2 3.2 0 0117 11.4M17.5 14c2.3.3 4 2.2 4 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>';}
 function imGroups(){var b=(S.buf&&S.buf.im&&S.buf.im.sessions)||[];return b.filter(function(s){return s.group})}
@@ -2306,17 +2427,25 @@ function groupChatHTML(s){
 }
 function groupMsgsHtml(s){
   if(!s.msgs.length)return '<div style="padding:60px 20px;text-align:center;color:var(--sub);font-size:14px;line-height:1.8">这是群聊「'+esc(s.title||"")+'」<br>发一句，或点右下角「说」让他们自己聊起来</div>';
-  return s.msgs.map(function(m){
-    if(m.role==="user")return '<div class="msg me" data-m="'+m.id+'">'+avatarTag(meMo())+'<div class="bub">'+fmtBub(m.content)+'</div></div>';
-    var o=charAny(m.from),c=(o&&o.c)||{name:"TA"};
-    return '<div class="msg" data-m="'+m.id+'">'+avatarTag(c)+'<div class="gcol"><div class="gname">'+esc(displayNameOf(c))+'</div><div class="bub">'+fmtBub(m.content)+'</div></div></div>';
-  }).join("");
+  var out="",prev=null;
+  s.msgs.forEach(function(m){
+    if(m.sys){out+='<div class="tsys">'+esc(m.content)+'</div>';return}
+    var t=m.ts||0;
+    if(needSplit(prev,t)){out+='<div class="tsplit">'+agoLabel(t)+'</div>';prev=t}
+    if(m.role==="user")out+='<div class="msg me" data-m="'+m.id+'">'+avatarTag(meMo())+'<div class="bub">'+fmtBub(m.content)+'</div></div>';
+    else{var o=charAny(m.from),c=(o&&o.c)||{name:"TA"};
+      out+='<div class="msg" data-m="'+m.id+'">'+avatarTag(c)+'<div class="gcol"><div class="gname">'+esc(displayNameOf(c))+'</div><div class="bub">'+fmtBub(m.content)+'</div></div></div>';}
+  });
+  return out;
 }
 function buildGroupCtx(s,cid){
   var o=charAny(cid),c=(o&&o.c)||{};
   var mem=(s.charIds||[]).map(function(x){return gCharName(x)});
   var sys="你正在扮演「"+(c.name||"TA")+"」，人设："+(c.persona||"")+"。这是一个群聊，群名叫「"+(s.title||"")+"」，群成员有："+mem.join("、")+"，还有「我」。";
   sys+=IM_CHAT_RULE+" 只替你扮演的「"+(c.name||"TA")+"」发一条群消息：不要替别人说话，不要写动作/旁白/心理，不要一次发好几条；根据群里最近的聊天内容自然接话（可以回应某人，也可以自己起话头），符合你的人设和语气。";
+  sys+="\n此刻时间与天气："+worldCtx()+"（自然体现，别复述）。";
+  var gmd=c.id?memDigest(c.id):"";
+  if(gmd)sys+="\n【你的近期记忆（跨所有场景，保持一致别矛盾）】\n"+gmd;
   var wl=imSharedLore();if(wl)sys+="\n\n"+wl;
   var ctx=[{role:"system",content:sys}];
   var n=+S.settings.maxCtx||40,ms=(s.msgs||[]).filter(function(m){return !m.sys}).slice(-n);
@@ -2892,19 +3021,20 @@ function groupAvatars(s){
 function imChat(){
   var ss=S.sessions.slice().sort(function(a,b){return (b.pinned?1:0)-(a.pinned?1:0)||lastTs(b)-lastTs(a)});
   var body=ss.length?'<div class="card">'+ss.map(function(s){
+    var lt=lastTs(s),rtl=lt?agoShort(lt):"未聊";
     if(s.group){
       var gname=s.title||"群聊";
       return '<div class="row" data-s="'+s.id+'"><div style="position:relative">'+groupAvatars(s)+
        (s.unread?'<i style="position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:50%;background:#E0574F;display:block"></i>':"")+'</div>'
        +'<div class="lab"><b>'+esc(gname)+' <span class="tag">群</span></b><small>'+esc(groupLastLine(s).slice(0,34))+'</small></div>'
-       +'<span class="chev">'+svg("chev")+'</span></div>';
+       +'<em class="rt">'+rtl+'</em></div>';
     }
     var c=charById(s.charId)||{name:"（已删除）"};
     var last=s.msgs.length?s.msgs[s.msgs.length-1].content.replace(/[*"\n]/g," "):"点进去就能开聊";
     return '<div class="row" data-s="'+s.id+'"><div style="position:relative">'+avatarTag(c)+
      (s.unread?'<i style="position:absolute;top:-2px;right:-2px;width:9px;height:9px;border-radius:50%;background:#E0574F;display:block"></i>':"")+'</div>'
      +'<div class="lab"><b>'+esc(displayNameOf(c,s))+(s.pinned?' <span class="tag">置顶</span>':"")+(isLover(c)?' <span class="badge">恋人</span>':"")+'</b><small>'+esc(last.slice(0,34))+'</small></div>'
-     +'<span class="chev">'+svg("chev")+'</span></div>'}).join("")+'</div>'
+     +'<em class="rt">'+rtl+'</em></div>'}).join("")+'</div>'
    :'<div class="empty">还没有对话<br>点右上角 + 新建角色 / 对话 / 群聊</div>';
   return nav("人间游",'<button class="btn addbtn" style="width:auto;flex:0 0 auto;font-size:20px;line-height:1;padding:4px 14px" onclick="imAddMenu()">+</button>')
    +'<div class="abody">'+body+'</div>';
@@ -2922,7 +3052,7 @@ function imContacts(){
    }).join("");
   return nav("通讯录",'<button class="btn" onclick="editChar(\'new\')">'+svg("plus")+'</button>')
    +'<div class="abody"><div class="card">'+(rows||'<div class="empty">还没有角色</div>')+'</div>'
-   +'<div class="sec">说明</div><div style="font-size:12.5px;color:var(--sub);line-height:1.8;padding:0 4px 20px">好感度只涨不掉（预览版是示例值，正式版由模型按对话给分）。<b>80%</b> 起可以在「TA 的手机」里试密码；拖到 <b>100%</b> 就算确认关系，密码会直接显示在输入页。</div></div>';
+   +'<div class="sec">说明</div><div style="font-size:12.5px;color:var(--sub);line-height:1.8;padding:0 4px 20px">好感度只涨不掉，会随你们的聊天与互动自然增长。<b>80%</b> 起可以在「TA 的手机」里试密码；拖到 <b>100%</b> 就算确认关系，密码会直接显示在输入页。</div></div>';
 }
 function quickChat(cid){
   var s=S.sessions.filter(function(x){return x.charId===cid})[0];
@@ -2930,52 +3060,77 @@ function quickChat(cid){
   goChat(s.id);
 }
 /* ---------- 朋友圈：角色动态 + 按「认识」门控的点赞/评论 ---------- */
-var MOMC=["哈哈哈太真实了","抱抱你","改天一起呀","这张拍得好看","懂你这种感觉","+1","少熬夜呀","注意身体","羡慕了","我也想去了","笑死我了","挺好的，继续保持","支持你","看着就治愈","下次带上我"];
+function hasKey(){return !!(S.settings&&S.settings.apiKey)}
 function momLikes(m){return (m.likes||[]).length+(m.likedByMe?1:0)}
 function momWhoChar(cid){var o=charAny(cid),c=o&&o.c;return {name:c?displayNameOf(c):"TA",avatar:c?c.avatar:""}}
 function momCharPool(){return allChars().filter(function(o){return o.m==="im"}).map(function(o){return o.c})}
-function charMomText(c){
-  var aff=affOf(c),dig=(S.digests||[]).filter(function(d){return d.charId===c.id});
-  var last=dig.length?dig[dig.length-1].text:"";
-  if(aff>=100)return ["和某人在一起之后，平淡的日子也开始发光。","记录一下今天。"];
-  if(last)return [String(last).slice(0,28),"随手记一下此刻。"];
-  var pools=[["今天天气很好，出去走了走。","光线难得，拍了一张。"],["忙到现在才吃上饭。","凑合，吃饱就行。"],["突然想起一件很久以前的事。","没什么，就是有点感慨。"],["新买的东西到了。","拆快递的快乐就这么简单。"],["晚上一个人看了部电影。","结尾有点没料到。"],["加班到很晚，路上没什么人。","城市安静下来的样子也挺好看。"]];
-  return frnd(pools);
-}
-function momCharPost(c,ts){
-  var t=charMomText(c);
-  return {id:uid(),kind:"char",cid:c.id,text:t[0],img:"",ts:ts||Date.now(),likes:[],comments:[]};
-}
 function momEligibleViewers(m){
   if(m.kind==="char")return momCharPool().filter(function(c){return c.id!==m.cid&&knows(c.id,m.cid)});
   return momCharPool(); // 我的动态：所有角色都认识我
 }
-function momGenInteractions(m,ts){
+var MOM_GEN=false;
+function momNewCharPost(c,ts){return {id:uid(),kind:"char",cid:c.id,text:"",pending:true,img:"",ts:ts||Date.now(),likes:[],comments:[]}}
+/* 用 AI 生成动态文案（按人设+关系+时间天气+共享记忆，且避免和 TA 发过的重复） */
+function momFillPost(m,done){
+  var o=charAny(m.cid),c=o&&o.c;
+  if(!c){m.pending=false;m.failed=true;done&&done();return}
+  var avoid=memSays(c.id).slice(0,8);
+  aiSay(c,"朋友圈","写一条 TA 此刻会发的朋友圈正文：一句话、口语、贴合人设与当下时间天气心情；不要和 TA 之前发过的重复"+(avoid.length?("（已发过："+avoid.join(" ｜ ")+"）"):""),
+    function(t){
+      if(t){m.text=t;m.pending=false}else{m.pending=false;m.failed=true}
+      save();done&&done();
+    });
+}
+/* 点赞随机（不是言论），评论走 AI */
+function momFillInter(m,done){
   var pool=momEligibleViewers(m);
-  pool.forEach(function(c){if(Math.random()<0.55)m.likes.push(c.id)});
-  var n=Math.random()<0.45?0:(Math.random()<0.72?1:2),sh=pool.slice();
-  for(var i=0;i<n&&sh.length;i++){var idx=Math.floor(Math.random()*sh.length),c=sh.splice(idx,1)[0];
-    m.comments.push({name:displayNameOf(c),text:frnd(MOMC),ts:ts+(i+1)*120000})}
+  if(!m.likes)m.likes=[];if(!m.comments)m.comments=[];
+  pool.forEach(function(c){if(m.likes.indexOf(c.id)<0&&Math.random()<0.55)m.likes.push(c.id)});
+  var n=Math.random()<0.45?0:(Math.random()<0.72?1:2),sh=pool.slice(),todo=[];
+  for(var i=0;i<n&&sh.length;i++){var idx=Math.floor(Math.random()*sh.length);todo.push(sh.splice(idx,1)[0])}
+  if(!todo.length){m._i=1;done&&done();return}
+  var left=todo.length,base=m.ts;
+  todo.forEach(function(c,k){
+    var who=m.kind==="char"?(charAny(m.cid).c?displayNameOf(charAny(m.cid).c):"TA"):(momMe().name||"我");
+    aiSay(c,"朋友圈评论","给「"+who+"」的这条动态写一句评论（动态："+(m.text||"（一条动态）")+"），符合你的人设和你们的关系，一句话",
+      function(t){
+        if(t)m.comments.push({name:displayNameOf(c),text:t,ts:base+(k+1)*120000});
+        if(--left<=0){m._i=1;done&&done()}
+      });
+  });
 }
 function momAutoFill(){
-  if(MODE!=="im")return;
-  var cs=momCharPool();if(!cs.length)return;
-  var F=S.moments,now=Date.now(),D=86400000,changed=false;
-  // 给缺少互动的「我」的动态补上角色点赞/评论
-  F.forEach(function(m){if(m.kind!=="char"&&!m.likes){m.likes=[];m.comments=[];momGenInteractions(m,m.ts);changed=true}});
-  var hasChar=F.some(function(m){return m.kind==="char"});
-  if(!hasChar){
+  if(MODE!=="im"||MOM_GEN)return;
+  var cs=momCharPool();if(!cs.length||!hasKey())return;   // 没角色或没 Key 不生成（视图里给提示）
+  var F=S.moments,now=Date.now(),D=86400000,chain=[];
+  // 1) 给「我」缺互动的动态补点赞/评论
+  F.forEach(function(m){if(m.kind!=="char"&&!m._i){if(!m.likes)m.likes=[];if(!m.comments)m.comments=[];chain.push(function(nx){momFillInter(m,nx)})}});
+  // 2) 角色动态
+  var charPosts=F.filter(function(m){return m.kind==="char"});
+  if(!charPosts.length){
     cs.slice(0,Math.min(4,cs.length)).forEach(function(c,i){
-      var m=momCharPost(c,now-(i+1)*3*D-Math.floor(Math.random()*D));momGenInteractions(m,m.ts);F.unshift(m);changed=true;
+      var m=momNewCharPost(c,now-(i+1)*3*D);F.unshift(m);
+      chain.push(function(nx){momFillPost(m,function(){momFillInter(m,nx)})});
     });
   }else{
     var every=S.settings.momEvery||0;
     if(every){
-      var lastCharTs=F.filter(function(m){return m.kind==="char"}).reduce(function(a,m){return Math.max(a,m.ts)},0);
-      if(now-lastCharTs>every*D){var c=frnd(cs);var m=momCharPost(c,now-Math.floor(Math.random()*D));momGenInteractions(m,m.ts);F.unshift(m);changed=true}
+      var lastCharTs=charPosts.reduce(function(a,m){return Math.max(a,m.ts)},0);
+      if(now-lastCharTs>every*D){
+        // 轮换：挑最久没发的角色，避免同一条重复
+        var lastBy={};charPosts.forEach(function(m){lastBy[m.cid]=Math.max(lastBy[m.cid]||0,m.ts)});
+        var c=cs.slice().sort(function(a,b){return (lastBy[a.id]||0)-(lastBy[b.id]||0)})[0]||frnd(cs);
+        var m=momNewCharPost(c,now);F.unshift(m);
+        chain.push(function(nx){momFillPost(m,function(){momFillInter(m,nx)})});
+      }
     }
   }
-  if(changed)save();
+  if(!chain.length)return;
+  MOM_GEN=true;save();
+  (function run(i){
+    if(i>=chain.length){MOM_GEN=false;save();try{renderView(false)}catch(e){}return}
+    chain[i](function(){run(i+1)});
+  })(0);
 }
 function momToggleLike(id){var m=momById(id);if(!m)return;m.likedByMe=!m.likedByMe;save();renderView(false)}
 function momAddComment(id){var m=momById(id);if(!m)return;panelEdit("写评论",m.kind==="char"?("给「"+momWhoChar(m.cid).name+"」的动态评论"):"评论自己的动态",function(v){var x=(v||"").trim();if(!x)return;if(!m.comments)m.comments=[];m.comments.push({name:momMe().name,text:x,ts:Date.now(),me:true});save();renderView(false);toast("已评论")})}
@@ -2985,7 +3140,7 @@ function momPostHTML(m){
   return '<div class="mo" data-mo="'+m.id+'">'
    +'<div class="mav"'+(who.avatar?(' style="background-image:url('+img(who.avatar)+')"'):"")+">"+(who.avatar?"":esc((who.name||"我").charAt(0)))+"</div>"
    +'<div class="mbody"><div class="mhd">'+esc(who.name)+(m.kind==="char"?'<span class="mtag">好友动态</span>':"")+'</div>'
-   +'<div class="mtx">'+esc(m.text)+'</div>'
+   +'<div class="mtx">'+(m.pending?'<span class="mpend">'+esc(who.name)+' 正在发…</span>':(m.failed?'<span class="mpend">（这条没生成出来，去设置检查 API Key 后重开）</span>':esc(m.text)))+'</div>'
    +(m.img?'<div class="mpic" style="background-image:url('+img(m.img)+')"></div>':"")
    +'<div class="mact"><i class="mlike'+(m.likedByMe?" on":"")+'" data-mlike="'+m.id+'">♥'+(lk?(" "+lk):"")+'</i>'
    +'<i class="mcmt" data-mcmt="'+m.id+'">💬'+(cmts.length?(" "+cmts.length):"")+'</i></div>'
@@ -3004,7 +3159,7 @@ function imMoments(){
    +'<div style="flex:1"><b>'+esc(me.name)+'</b><div style="font-size:12px;color:var(--sub);margin-top:3px">自动生成频率：'
    +(S.settings.momEvery?("每 "+S.settings.momEvery+" 天 1—2 条"):"已关闭")+'</div></div></div>';
   h+=list.length?list.map(momPostHTML).join("")
-   :'<div class="empty">还没有动态<br>可以在「我的」里调自动生成频率，或长按聊天记录手动选入朋友圈</div>';
+   :'<div class="empty">'+(hasKey()?"还没有动态<br>TA 们会按「每 "+(S.settings.momEvery||"几")+" 天」自己发，也可以长按聊天记录手动选入":"朋友圈由 TA 们自己发，需要先在「设置」里填 API Key")+'</div>';
   return h+'</div>';
 }
 function imMe(){
@@ -3023,10 +3178,11 @@ function imMe(){
    +'<div class="row" onclick="go(\'pet\')"><div class="av">'+svg("paw")+'</div><div class="lab"><b>毛茸茸</b><small>和确认关系的人一起养</small></div><span class="chev">'+svg("chev")+'</span></div>'
    +'<div class="row" onclick="go(\'phone\')"><div class="av">'+svg("phone")+'</div><div class="lab"><b>TA 的手机</b><small>好感度 80% 以上可尝试</small></div><span class="chev">'+svg("chev")+'</span></div>'
    +'<div class="row" onclick="go(\'lore\')"><div class="av">'+svg("book")+'</div><div class="lab"><b>世界书</b><small>同一套世界书 = 同一个世界观</small></div><span class="chev">'+svg("chev")+'</span></div>'
+   +'<div class="row" onclick="go(\'diaryApp\')"><div class="av">'+svg("pen")+'</div><div class="lab"><b>日记</b><small>TA 们自己写的私密日记</small></div><span class="chev">'+svg("chev")+'</span></div>'
    +'</div>'
-   +'<div class="sec">预览版说明</div><div style="font-size:12.5px;color:var(--sub);line-height:1.85;padding:0 4px 24px">'
-   +'这一版是外壳预览：桌面 / 锁屏 / 密码 / 小组件 / 四 tab / 毛茸茸 / TA 的手机 都是真交互，'
-   +'但好感度涨落、表白、自动朋友圈、宠物性格演化、手机内容生成还没接模型，用的是示例数据。'
+   +'<div class="sec">说明</div><div style="font-size:12.5px;color:var(--sub);line-height:1.85;padding:0 4px 24px">'
+   +'聊天、朋友圈、TA 的手机、游戏、日记、论坛、群聊、毛茸茸里的话，都由 AI 按各自的人设、你们的关系、以及当下的时间与天气生成，并且互相记得。'
+   +'先在「设置」里填入 API Key，这些内容才会活起来；没填时相关位置会提示你去设置。'
    +'</div></div>';
 }
 function editMeInfo(){
@@ -3083,7 +3239,7 @@ VIEWS.pet=function(){
       +'<div style="flex:1;min-width:0"><b>'+esc(p.name)+(p.state==="away"?' <span class="badge" style="background:#F6D2C6;color:#B4472C">离家出走 '+p.awayDay+' 天</span>':"")+'</b>'
       +'<small>和'+esc(p.charName)+'一起养 · '+STAGES[p.stage]+' · 成长值 '+p.grow+'</small></div>'
       +'<span class="chev">'+svg("chev")+'</span></div>'}).join("")+'</div>'
-   +'<div class="sec">规则（正式版由模型驱动成长 / 对话）</div><div style="font-size:12.5px;color:var(--sub);line-height:1.85;padding:0 4px 24px">'
+   +'<div class="sec">规则</div><div style="font-size:12.5px;color:var(--sub);line-height:1.85;padding:0 4px 24px">'
    +'成长值满 100 升一阶段并清零：奶团 → 幼崽 → 少年 → 成年。<br>'
    +'涨法：三项都在 60 以上每满 6 小时 +8；每次陪伴 +2（每天上限 +10）；TA 照顾一次 +3；每天硬上限 +20；每阶段最短停留 2 / 5 / 10 天。<br>'
    +'掉法：饱食 −0.8/时、心情 −0.5/时、清洁 −0.35/时，离线最多补算 24 小时。<br>'
@@ -3164,22 +3320,27 @@ VIEWS.petD.after=function(el){
   var sn=$("#petSend");
   if(sn)sn.onclick=function(){
     var v=$("#petInp").value.trim();if(!v)return;
-    p.chat.push(["me",v]);
-    p.chat.push(["ta",pick(["嗯？（抬头看你）","你俩能不能别在我面前说这个","（把 '+p.name.slice(0,1)+' 抱起来）它今天怎么样。".replace("'+p.name.slice(0,1)+'",p.name.slice(0,1))])]);
-    p.chat.push(["pet",pick(["我不","你们两个真的很吵","今天有人给我开罐头了吗","（假装没听见）"])]);
-    renderView(false);
+    p.chat.push(["me",v]);renderView(false);
+    if(!hasKey()){p.chat.push(["ta","（在「设置」里填 API Key 后，TA 和毛茸茸才会说话）"]);renderView(false);return}
+    var owner=(p.charId&&charById(p.charId))||(typeof charByName==="function"&&charByName(p.charName))||{name:p.charName||"TA",persona:""};
+    aiSay(owner,"毛茸茸","你和「我」还有你俩一起养的宠物「"+p.name+"」在宠物之家聊天。「我」刚说："+v+"。以 TA 的身份自然接一句（可提到宠物近况），口语、简短",function(t){
+      if(t){p.chat.push(["ta",t]);renderView(false)}
+    });
+    aiSay({name:p.name||"毛茸茸",persona:"一只被「我」和"+(owner.name||"TA")+"一起养的小宠物，黏人、有点小脾气、会撒娇",id:null},"毛茸茸","以宠物「"+(p.name||"它")+"」的视角，对刚才的对话做一个简短反应（动作 / 叫声 / 小情绪皆可），一句话，别用人说话的方式",function(t){
+      if(t){p.chat.push(["pet",t]);renderView(false)}
+    });
   };
 };
 function pick(a){return a[Math.floor(Math.random()*a.length)]}
 function adoptSheet(){
-  sheet([{t:"和人间游的角色一起领养",k:"a"},{t:"正式版：选定猫 / 狗后取名并生成第一张档案",k:"b"}]);
+  sheet([{t:"和人间游的角色一起领养",k:"a"},{t:"选定猫 / 狗后取名并生成第一张档案",k:"b"}]);
   sheet._m={a:function(){
     var cs=S.chars.filter(function(c){return isLover(c)});
     if(!cs.length)return toast("还没有确认关系的人：先在人间游把某位好感度养到 100% 再一起领养");
     var m={};cs.forEach(function(c,i){m["c"+i]={t:"和 "+c.name+" 领养",k:"c"+i}});
     sheetMap(m);sheet._m={};
-    cs.forEach(function(c,i){sheet._m["c"+i]=function(){toast("正式版会在这里选猫/狗 → 取名 → 生成第一张档案")}});
-  },b:function(){toast("已标注为示例数据")}};
+    cs.forEach(function(c,i){sheet._m["c"+i]=function(){toast("领养一只：先选猫或狗，再取名，之后它会跟你们一起长大")}});
+  },b:function(){toast("先选一位确认关系的人，再一起领养")}};
 }
 
 /* ---------- 街巷搜寻 / 寻宠启事 ---------- */
@@ -3202,7 +3363,7 @@ VIEWS.hunt=function(id){
    +'<div class="hunt">'+cells+'</div>'+clue
    +'<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--sub);margin:14px 0">已排除 '+Object.keys(st.seen).length+' 处<span>剩余机会 '+st.left+'</span></div>'
    +(real?'<button class="btnBig" id="goPick">就它了 · 去'+real+'</button>':"")
-   +'<div style="font-size:12px;color:var(--sub);line-height:1.8;margin-top:14px">纯本地玩法，不调模型。正式版会按宠物的品种、性格、你俩的作息来加权地点。</div></div>';
+   +'<div style="font-size:12px;color:var(--sub);line-height:1.8;margin-top:14px">纯本地玩法，不调模型。走丢后 TA 会按自己的性格、你们平时的作息在这些地点出没。</div></div>';
 };
 VIEWS.hunt.after=function(el){
   var id=STACK[STACK.length-1].a,st=HUNT[id],p=petById(id);
@@ -3265,28 +3426,35 @@ VIEWS.phone=function(){
 VIEWS.phone.after=function(el){
   el.onclick=function(e){var r=e.target.closest("[data-c]");if(r){openPhone(r.dataset.c)}};
 };
-function phoneData(c){
-  var k=c.id;
-  if(S.phones[k])return S.phones[k];
-  var nm=c.name||"TA";
-  var d={
-    pw:(function(){var s=nm+String(affOf(c)),h=5;for(var i=0;i<s.length;i++)h=(h*131+s.charCodeAt(i))>>>0;return String(1+((h>>>3)%12)).padStart(2,"0")+String(1+((h>>>7)%28)).padStart(2,"0")})(),
-    pwSrc:"生日（"+(c.persona?String(c.persona).slice(0,14):"没写人设")+"…里的生日）",
-    memo:[["周三 · 22:40","她今天说想吃冰淇淋。记一下：下次别问「想吃什么」，直接带她去。"],["周一 · 08:12","体检要空腹。周三早上别吃早饭，咖啡也不行。"],["上周 · 23:05","妈说她那件事以后别提了。"],["深夜 · 01:20","（只打了两个字又删掉了）"]],
-    chats:[["你","刚下班",["在吗","刚下班，路上看到有人在卖糖葫芦","（没有回，12 分钟后）早点睡"]],
-      ["陈默","打球",["周三老地方？","我带两个新人，你来不来","行，那说定了"]],
-      ["妈","家里",["体检报告出来了吗","别熬夜，你上次那个胃疼","知道了知道了"]],
-      [(S.buf&&S.buf.im&&S.buf.im.chars[0]&&S.buf.im.chars[0].name)||"同事","杂事",["那个表你填了吗","我这边今晚给你"]]],
-    search:["猫能吃葡萄吗","体检 空腹 几小时","周三 天气 河边","怎么回 才不像敷衍","羽绒服 干洗 多少钱"],
-    photos:[["阳台 · 逆光的猫屁股","上周日 16:20"],["便利店关东煮，两个人份","上周三 22:41"],["一张写着你字迹的便利贴","三天前"],["河边堤坝，风很大","去年秋天"],["模糊的手抖照，一只白狗","前天 07:12"]],
-    cal:[["今天 09:30","部门例会","公司"],["今天 19:00","和陈默打球","体育馆"],["明天 08:00","体检（空腹）","三院"],["周四 全天","出差 · 苏州","高铁 07:12"],["周六 15:00","给猫打疫苗","宠物医院"]],
-    browser:["zhihu.com · 「如何委婉地表示不想…」","dianping.com · 附近的猫咖","jd.com · 自动喂食器 对比","weixin.qq.com · 文件传输助手","s.weibo.com · 某个你不认识的名字"]
-  };
-  S.phones[k]=d;save();return d;
+function phonePw(c){var nm=c.name||"TA",s=nm+String(affOf(c)),h=5;for(var i=0;i<s.length;i++)h=(h*131+s.charCodeAt(i))>>>0;return String(1+((h>>>3)%12)).padStart(2,"0")+String(1+((h>>>7)%28)).padStart(2,"0")}
+function phoneRecent(c){var s=S.sessions.filter(function(x){return x.charId===c.id})[0];if(!s||!s.msgs.length)return"";return s.msgs.filter(function(m){return !m.sys}).slice(-12).map(function(m){return (m.role==="user"?"我":c.name)+"："+String(m.content).replace(/\s+/g," ").slice(0,60)}).join("\n")}
+function phoneData(c){var k=c.id,d=S.phones[k];if(!d){d={pw:phonePw(c),pwSrc:"",memo:[],chats:[],search:[],photos:[],cal:[],browser:[],pending:true};S.phones[k]=d;save()}else if(d.pw!==phonePw(c)){d.pw=phonePw(c)}return d}
+/* 生成 / 更新 TA 的手机内容：首次进入生成；之后每次进入若有更新的聊天记录就重生成 */
+function phoneGen(c,force,cb){
+  var d=phoneData(c);
+  if(!hasKey()){d.needkey=true;save();cb&&cb(d);return}
+  var s=S.sessions.filter(function(x){return x.charId===c.id})[0];
+  var lastTs=s&&s.msgs.length?(s.msgs[s.msgs.length-1].ts||0):0;
+  if(!force&&!d.pending&&d.genAt&&(!lastTs||d.genAt>=lastTs)){cb&&cb(d);return}   // 没新聊天就别重复烧钱
+  d.pending=true;d.needkey=false;save();
+  var rec=phoneRecent(c);
+  var task="生成 TA 手机里的真实生活内容：不围着「我」转，但要自然体现你们最近的互动与 TA 自己的生活。"
+    +(rec?("\n最近的聊天记录：\n"+rec):"")
+    +"\n输出 JSON 对象，字段：pwSrc(字符串·密码来源说明)、memo(数组·每项[时间,内容]·4条)、chats(数组·每项[对方备注,主题,[消息...]]·4段)、search(数组·5个搜索词)、photos(数组·每项[描述,时间]·5条)、cal(数组·每项[时间,事项,地点]·5条)、browser(数组·5条浏览记录)。全部中文、具体真实、符合人设与此刻时间天气。";
+  aiSayJSON(c,"查手机",task,function(j){
+    if(j){
+      d.pwSrc=j.pwSrc||d.pwSrc||"";
+      ["memo","chats","search","photos","cal","browser"].forEach(function(f){if(Array.isArray(j[f])&&j[f].length)d[f]=j[f]});
+      d.pending=false;d.genAt=Date.now();save();
+      (d.memo||[]).slice(0,2).forEach(function(m){memAdd(c.id,"查手机","TA手机备忘："+String((m&&m[1])||m).slice(0,60))});
+    }else{d.pending=false;d.failed=true;save()}
+    cb&&cb(d);
+  });
 }
 function openPhone(cid){
   var c=charById(cid);if(!c)return;
   PH={c:c,d:phoneData(c),scr:"lock",app:"",tries:0};
+  phoneGen(c,false,function(){if(PH&&PH.c&&PH.c.id===c.id)renderView(false)});
   go("phoneIn");
 }
 VIEWS.phoneIn=function(){
@@ -3312,7 +3480,7 @@ function miniScreen(){
     if(pets().length)apps.push(["pets","毛茸茸","paw"]);
     return '<div class="mtitle">'+esc(c.name)+' · 主屏幕</div><div class="mgrid">'
      +apps.map(function(a){return '<div class="ic" data-a="'+a[0]+'"><div class="b" style="background:var(--g2)">'+svg(a[2])+'</div><span>'+a[1]+'</span></div>'}).join("")+'</div>'
-     +'<div class="mnote2" style="margin-top:18px">备忘录 '+d.memo.length+' · 聊天 '+d.chats.length+' · 相册 '+d.photos.length+'<br>内容按 TA 的人设和你们的对话生成（预览版为示例）</div>';
+     +'<div class="mnote2" style="margin-top:18px">'+(d.pending?"正在按 TA 的人设和你们的聊天同步 TA 的手机…":(d.needkey?"内容按 TA 的人设与你们的对话生成，需要先在「设置」里填 API Key":(d.failed?"这次没同步出来，退出去重开或检查 API Key":("备忘录 "+d.memo.length+" · 聊天 "+d.chats.length+" · 相册 "+d.photos.length+" · 每次有新聊天会自动更新"))))+'</div>';
   }
   var a=PH.app;
   var back='<div style="text-align:center;margin:2px 0 10px"><span class="chip" onclick="miniHome()" style="margin:0">‹ 回主屏幕</span></div>';
@@ -3321,7 +3489,7 @@ function miniScreen(){
      return '<div class="mrow"><div class="mt"><b>'+esc(t[0])+' <span class="badge" style="font-weight:500">'+esc(t[1])+'</span></b><p>'+t[2].map(function(x){return "　"+esc(x)}).join("\n")+'</p></div><span class="mtime">未读 2</span></div>'}).join("");
   if(a==="search")return back+'<div class="mtitle">搜索记录</div>'+d.search.map(function(s){return '<div class="srch">'+svg("search")+'<span>'+esc(s)+'</span></div>'}).join("");
   if(a==="photos")return back+'<div class="mtitle">相册</div>'+d.photos.map(function(p){return '<div class="pho"><div class="thumb">'+svg("album")+'</div><div><p>'+esc(p[0])+'</p><small>'+esc(p[1])+'</small></div></div>'}).join("")
-    +'<div class="mnote2" style="margin-top:12px">预览版用一句描述代替一张图；正式版同样（不占存储），除非你想让我再补一批插画。</div>';
+    +'<div class="mnote2" style="margin-top:12px">用一句描述代替一张图，不占存储。</div>';
   if(a==="cal")return back+'<div class="mtitle">日历</div><div class="calmini">'+d.cal.map(function(x){return '<div class="cr"><b>'+esc(x[0])+'</b><span>'+esc(x[1])+'</span><i>'+esc(x[2])+'</i></div>'}).join("")+'</div>';
   if(a==="browser")return back+'<div class="mtitle">浏览器</div>'+d.browser.map(function(s){return '<div class="srch">'+svg("browser")+'<span>'+esc(s)+'</span></div>'}).join("");
   if(a==="pets")return back+'<div class="mtitle">毛茸茸</div>'+pets().map(function(p){return '<div class="pho"><div class="pav"><img src="'+petStateImg(p)+'"></div><div><p>'+esc(p.name)+' · '+STAGES[p.stage]+'</p><small>成长值 '+p.grow+' · 和'+esc(p.charName)+'一起养</small></div></div>'}).join("");
@@ -3371,6 +3539,89 @@ function caughtLine(c){
   return "啊？（慌忙抢过来）你、你怎么会有我密码的…（耳朵红了）里面真的没什么。";
 }
 function closePhone(){PH=null;toHome()}
+
+/* ============ 角色日记（TA 们自己的私密日记，按人设+此刻时间天气+共享记忆，AI 生成） ============ */
+var DIARY_CUR=null,DIARY_BUSY={};
+function diaryOf(cid){if(!S.diary)S.diary={};return S.diary[cid]||(S.diary[cid]=[])}
+function dayKeyOf(ts){var d=new Date(ts);return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate()}
+function diaryToday(c){var a=diaryOf(c.id),k=dayKeyOf(Date.now());for(var i=a.length-1;i>=0;i--)if(dayKeyOf(a[i].ts)===k)return a[i];return null}
+function diaryDateLabel(ts){
+  var d=new Date(ts),n=new Date();
+  var same=d.toDateString()===n.toDateString();
+  var y=new Date(n.getTime()-86400000),yst=d.toDateString()===y.toDateString();
+  return (d.getMonth()+1)+"月"+d.getDate()+"日 "+WD[d.getDay()]+" · "+dayPart(d.getHours())+(same?"（今天）":(yst?"（昨天）":""));
+}
+function diaryGen(c,force,cb){
+  if(!hasKey()){cb&&cb({needkey:true});return}
+  var today=diaryToday(c);
+  if(today&&!force){cb&&cb(today);return}
+  var arr=diaryOf(c.id);
+  var rec=phoneRecent(c);
+  var memd=memDigest(c.id,18);
+  var prev=arr.slice(-6).map(function(e){return "· "+String(e.text).replace(/\s+/g," ").slice(0,90)}).join("\n");
+  var task="以第一人称写「TA」今天的一篇私密日记（120—220 字）。写 TA 自己这一天真实的生活、情绪与念头，不必围着「我」转；"
+    +"但如果你们最近聊过、或 TA 心里记挂着「我」，可以自然带到。要有日期感、地点感、细节感；符合人设、此刻的时段与天气；口吻私密、不做作。"
+    +"\n不要写成发给「我」的消息，不要加名字或标题前缀，不要用引号包裹整段，不要复述本提示。"
+    +(prev?("\n【TA 之前写过的日记，别重复、别矛盾】\n"+prev):"")
+    +(rec?("\n【你们最近聊过什么】\n"+rec):"")
+    +(memd?("\n【TA 近期在其它场景的记忆，保持一致】\n"+memd):"");
+  aiSay(c,"日记",task,function(t){
+    if(!t){cb&&cb({failed:true});return}
+    var e;
+    if(today){today.text=t;today.ts=Date.now();e=today}
+    else{e={ts:Date.now(),text:t};arr.push(e)}
+    if(arr.length>60)arr.splice(0,arr.length-60);
+    save();cb&&cb(e);
+  });
+}
+function diaryMaybeToday(c){
+  if(!c||!hasKey()||DIARY_BUSY[c.id])return;
+  if(diaryToday(c))return;
+  DIARY_BUSY[c.id]=true;renderView(false);
+  diaryGen(c,false,function(){DIARY_BUSY[c.id]=false;if(DIARY_CUR===c.id)renderView(false)});
+}
+function openDiary(cid){DIARY_CUR=cid;go("diaryD",cid);diaryMaybeToday(charById(cid))}
+function diaryWrite(cid){
+  var c=charById(cid);if(!c)return;
+  if(!hasKey())return toast("需要先在「设置」里填 API Key");
+  if(DIARY_BUSY[c.id])return;
+  DIARY_BUSY[c.id]=true;renderView(false);
+  diaryGen(c,true,function(){DIARY_BUSY[c.id]=false;renderView(false);toast("TA 重新写了今天")});
+}
+VIEWS.diaryApp=function(){
+  setMode("im");
+  var cs=S.chars.slice().sort(function(a,b){return affOf(b)-affOf(a)});
+  if(!cs.length)return nav("日记")+'<div class="empty">还没有角色<br>先去「人间游 · 通讯录」建一个</div>';
+  return nav("日记")
+   +'<div class="abody">'
+   +'<div style="font-size:12.5px;color:var(--sub);line-height:1.8;margin:6px 2px 14px">这里是 TA 们各自的私密日记——按人设、当下的时间天气、和你们之间的经历自己写。你偶然翻到，是关系里的小秘密。</div>'
+   +'<div class="card locklist">'+cs.map(function(c){
+     var a=diaryOf(c.id),last=a.length?a[a.length-1]:null,today=diaryToday(c);
+     return '<div class="lr" data-d="'+c.id+'">'+avatarTag(c)
+      +'<div style="flex:1;min-width:0"><b>'+esc(displayNameOf(c))+'</b>'
+      +'<small>'+(last?esc(String(last.text).replace(/\s+/g," ").slice(0,30)):"（还没写过）")+'</small>'
+      +'<div style="font-size:11px;color:var(--sub);margin-top:3px">'+(a.length?("共 "+a.length+" 篇 · "+(today?"今天已写":"今天还没写")):"")+'</div></div>'
+      +'<span class="chev">'+svg("chev")+'</span></div>'}).join("")+'</div></div>';
+};
+VIEWS.diaryApp.after=function(el){
+  el.onclick=function(e){var r=e.target.closest("[data-d]");if(r)openDiary(r.dataset.d)};
+};
+VIEWS.diaryD=function(id){
+  var c=charById(id);if(!c)return nav("日记")+'<div class="empty">没有这个角色</div>';
+  var arr=diaryOf(c.id).slice().reverse();
+  var head='<div class="lcard" style="display:flex;gap:12px;align-items:center;margin:8px 0 4px">'+avatarTag(c)
+   +'<div style="flex:1;min-width:0"><b style="font-size:16px">'+esc(displayNameOf(c))+'</b>'
+   +'<div style="font-size:12px;color:var(--sub);margin-top:5px;line-height:1.5">'+esc(String(c.persona||"（没有填人设）").replace(/\s+/g," ").slice(0,60))+'</div></div></div>';
+  var body;
+  if(!hasKey())body='<div class="empty">日记由 AI 按人设生成<br>需要先在「设置」里填 API Key</div>';
+  else if(DIARY_BUSY[c.id])body='<div class="empty"><span class="mpend">TA 正在写今天的日记…</span></div>';
+  else if(!arr.length)body='<div class="empty">TA 还没有日记<br>点右上角的笔，让 TA 写下今天</div>';
+  else body='<div class="dlist">'+arr.map(function(e){
+    return '<div class="card dcard"><div class="dh">'+esc(diaryDateLabel(e.ts))+'</div><div class="dtxt">'+esc(e.text)+'</div></div>'}).join("")+'</div>';
+  return nav(esc(displayNameOf(c)),'<button class="btn" onclick="diaryWrite(\''+c.id+'\')">'+svg("pen")+'</button>')
+   +'<div class="abody">'+head+body+'</div>';
+};
+VIEWS.diaryD.after=function(el){DIARY_CUR=(STACK[STACK.length-1]||{}).a;};
 
 /* ---------- 设置（重写） ---------- */
 VIEWS.settings=function(){
@@ -3644,47 +3895,52 @@ function fAv(a){
 function fName(a){var b=a.kind==="char"?'<span class="fbdg">熟人</span>':a.kind==="me"?'<span class="fbdg">你</span>':'';
   return '<span class="fnm" data-fa="nick" data-nick="'+esc(a.nick)+'" data-kind="'+a.kind+'">'+esc(a.nick)+b+'</span>'}
 function fHearts(){return '<i class="fhk"><s>♥</s><s class="h2">♡</s></i>'}
-function charPostContent(c,nk,board){
-  var dg=(S.digests||[]).filter(function(d){return d.charId===c.id});
-  var dig=dg.length?dg[dg.length-1].text:"";var aff=affOf(c);
-  if(board==="night")return ["凌晨一点，"+frnd(["冰箱里只剩半盒草莓","又没吃上饭","一个人看完了一整季"]),"记录一下今天。"+frnd(["就着这个把最后一集看完了。","点的外卖，一个人也懒得摆盘。","明天说不定就想吃了。"])];
-  if(board==="ask")return [frnd(["纠结：这条消息到底要不要发出去","该不该主动找他/她说话","要不要把这句话讲出来"]),"编辑了半小时，删了又写。发吧怕打扰，不发我又憋得慌。在线等，挺急的。"];
-  if(board==="tree"){var t=aff>=100?"确认关系之后，反而更患得患失了":(dig?("刚发生一件事："+String(dig).slice(0,24)):"今天没忍住，又把那句话打了又删");return [t,"明知道不该这样，可还是没忍住。你们会吗？"]}
-  return ["随便说两句",(c.persona?String(c.persona).split(/[,，、]/)[0]:"")+frnd([" 的人，也会有说不出口的时候。"," 也有 emo 的晚上。","。今天不想营业。"])];
-}
 function pickBoardForChar(){var r=Math.random();return r<0.4?"tree":r<0.7?"night":"ask"}
 function fCharReply(excludeId){var cs=allChars().filter(function(o){return o.c.id!==excludeId});if(!cs.length)return null;return frnd(cs)}
-function charForumReplyText(c,board){
-  var pool={
-    tree:["抱抱楼主，我懂这种憋着的感觉。","别骂自己了，先睡一觉再说。","我上次也这样，后来发现对方根本没往心里去。","过来人：说出来就没那么重了。"],
-    night:["这个点还没睡，我也是。","一个人也能好好吃饭，慢慢来。","刚吃完，明天又是新的一天。"],
-    ask:["发吧，憋着更难受。","我觉得可以直说，绕来绕去最累。","别怕打扰，你想多了。"],
-    cp:["这对确实好磕，我站了。","楼主的糖我磕到了。","你俩的故事我追更。"]
-  };
-  return frnd(pool[board]||pool.tree);
-}
+function fNetizen(nick){return {name:nick||frnd(FNAME),persona:"论坛上的普通网友，说话随意、真实",id:null}}
+function fSplit(t,fb){var sp=(t||"").split(/[\n|｜]/).map(function(x){return x.trim()}).filter(Boolean);return [sp[0]||fb,sp.slice(1).join(" ")||sp[0]||""]}
+/* 生成一条帖子（标题/正文/评论全部走 AI），先建骨架再异步填充 */
 function genPost(F,ts){
-  var chars=allChars(),r=Math.random(),board,author,title,body,cp=null,authorCharId=null;
-  if(chars.length&&r<0.5){var o=frnd(chars),c=o.c,nk=nickOf(c);board=pickBoardForChar();
-    author={kind:"char",nick:nk};authorCharId=c.id;var g=charPostContent(c,nk,board);title=g[0];body=g[1];}
-  else if(chars.length>=2&&r<0.82){board="cp";var a=frnd(chars),b=frnd(chars);var guard=0;while(b===a&&guard++<8)b=frnd(chars);
-    author={kind:"netizen",nick:frnd(FNAME)};var n1=nickOf(a.c),n2=nickOf(b.c);cp=[n1,n2];
-    title=n1+" × "+n2+" 这对我不接受？";body="你品，细品：一个"+(a.c.persona?String(a.c.persona).split(/[,，、]/)[0]:"有故事")+"，一个"+(b.c.persona?String(b.c.persona).split(/[,，、]/)[0]:"有脾气")+"。这不就是……我先把糖磕了。";}
-  else{board=frnd(["tree","night","ask"]);author={kind:"netizen",nick:frnd(FNAME)};var t=frnd(FPOOL[board]);title=t;body=t;}
-  var p={id:"fp"+(F.seq++),board:board,author:author,title:title,body:body,cp:cp,ts:ts,likes:Math.floor(Math.random()*200),likedByMe:false,saved:false,read:false,hot:board==="cp"&&Math.random()<0.4,pinned:false,replies:[]};
-  var rc=1+Math.floor(Math.random()*3);
-  // 论坛里角色可随意互相评论（不受是否认识限制）
-  var charN=chars.length?(cp?2:1):0;
+  var chars=allChars(),r=Math.random(),board,author,cp=null,authorCharId=null;
+  if(chars.length&&r<0.5){var o=frnd(chars),c=o.c;board=pickBoardForChar();author={kind:"char",nick:nickOf(c)};authorCharId=c.id}
+  else if(chars.length>=2&&r<0.82){board="cp";var a=frnd(chars),b=frnd(chars),g=0;while(b===a&&g++<8)b=frnd(chars);
+    author={kind:"netizen",nick:frnd(FNAME)};cp=[nickOf(a.c),nickOf(b.c)]}
+  else{board=frnd(["tree","night","ask"]);author={kind:"netizen",nick:frnd(FNAME)}}
+  var p={id:"fp"+(F.seq++),board:board,author:author,cp:cp,ts:ts,title:"",body:"",likes:Math.floor(Math.random()*200),likedByMe:false,saved:false,read:false,hot:board==="cp"&&Math.random()<0.4,pinned:false,replies:[],_pending:true,_plan:[]};
+  var charN=chars.length?(cp?2:1):0,rc=1+Math.floor(Math.random()*3);
   for(var i=0;i<rc;i++){
-    var ra=null,txt;
-    if(i<charN){var co=cp?fCharReply(null):fCharReply(authorCharId);
-      if(cp){var cn=frnd(cp);co=allChars().filter(function(x){return nickOf(x.c)===cn})[0]||co}
-      if(co){ra={kind:"char",nick:nickOf(co.c)};txt=charForumReplyText(co.c,board)}
+    if(i<charN){var co=cp?(function(){var cn=frnd(cp);return allChars().filter(function(x){return nickOf(x.c)===cn})[0]||fCharReply(null)})():fCharReply(authorCharId);
+      if(co){p._plan.push({char:co.c});continue}
     }
-    if(!ra){ra={kind:"netizen",nick:frnd(FNAME)};txt=Math.random()<0.18?frnd(FNOISE):frnd(FPOOL[board]||FPOOL.tree)}
-    p.replies.push({author:ra,text:txt,ts:ts+(i+1)*60000,likes:Math.floor(Math.random()*9),likedByMe:false,floor:i+1});
+    p._plan.push({net:fNetizen()});
   }
   return p;
+}
+function forumFillPost(p,done){
+  var A=p.author,ac=A.kind==="char"?(fCharRef(A.nick)||{}).c:null;
+  function mainGen(cb){
+    if(ac)aiSay(ac,"论坛发帖","在「"+fBoardName(p.board)+"」版块发一条帖子，第一行写标题、第二行写正文（各一两句），符合人设与此刻时间天气",function(t){if(t){var x=fSplit(t,"（帖子）");p.title=x[0];p.body=x[1]}else p._fail=1;cb()});
+    else if(p.cp)aiSay(fNetizen("磕学家"),"论坛发帖","给「"+p.cp[0]+" × "+p.cp[1]+"」这对发一条磕糖帖，第一行标题、第二行正文",function(t){var x=fSplit(t,p.cp[0]+" × "+p.cp[1]);p.title=x[0];p.body=x[1];cb()});
+    else aiSay(fNetizen(A.nick),"论坛发帖","在「"+fBoardName(p.board)+"」版块发一条帖子，第一行标题、第二行正文，符合版块调性",function(t){var x=fSplit(t,"随手一发");p.title=x[0];p.body=x[1];cb()});
+  }
+  mainGen(function(){
+    var left=p._plan.length;
+    if(!left){p._pending=false;save();done&&done();return}
+    p._plan.forEach(function(pl,k){
+      function push(txt){p.replies.push({author:pl.char?{kind:"char",nick:nickOf(pl.char)}:{kind:"netizen",nick:pl.net.name},text:txt||"……",ts:p.ts+(k+1)*60000,likes:Math.floor(Math.random()*9),likedByMe:false,floor:p.replies.length+1});if(--left<=0){p._pending=false;save();done&&done()}}
+      var who=p.author.kind==="char"?p.author.nick:(p.cp?p.cp.join(" × "):"楼主");
+      if(pl.char)aiSay(pl.char,"论坛评论","在「"+fBoardName(p.board)+"」看到《"+(p.title||"帖子")+"》，以你的人设回一条评论，一句话",function(t){push(t)});
+      else aiSay(pl.net,"论坛评论","给《"+(p.title||"帖子")+"》回一条短评，一句话，符合网友口吻",function(t){push(t)});
+    });
+  });
+}
+function forumFillPending(F){
+  if(F._gen)return;
+  if(!hasKey())return;
+  var pend=F.posts.filter(function(p){return p._pending});
+  if(!pend.length)return;
+  F._gen=true;
+  (function run(i){if(i>=pend.length){F._gen=false;try{renderView(false)}catch(e){}return}forumFillPost(pend[i],function(){run(i+1)})})(0);
 }
 function seedForum(F){
   var chars=allChars();
@@ -3696,16 +3952,15 @@ function seedForum(F){
 function forumFill(){
   if(!allChars().length)return;            // 先建立角色才能开始生成
   var F=forum(),now=Date.now();
-  if(!F.fillAt){seedForum(F);F.fillAt=now;save();return}
+  if(!F.fillAt){seedForum(F);F.fillAt=now;save();forumFillPending(F);return}
   var per=20*60*1000,due=Math.floor((now-F.fillAt)/per),add=Math.min(3,due);
-  if(add<=0)return;
-  for(var i=1;i<=add;i++){F.fillAt+=per;F.posts.unshift(genPost(F,F.fillAt))}
-  save();
+  if(add>0){for(var i=1;i<=add;i++){F.fillAt+=per;F.posts.unshift(genPost(F,F.fillAt))}save()}
+  forumFillPending(F);
 }
 function fPostCard(p){
   return '<div class="fpost" data-fp="'+p.id+'">'+(p.pinned?'<span class="fpin">📌 置顶</span>':(p.read?'':'<span class="fdot"></span>'))
    +'<div class="fhd">'+fAv(p.author)+fName(p.author)+'<span class="ftm">'+agoText(p.ts)+'</span></div>'
-   +'<div class="fpt">'+esc(p.title)+'</div><div class="fpb">'+esc(p.body)+'</div>'
+   +'<div class="fpt">'+(p._pending?'<span class="fpend">正在生成…</span>':esc(p.title||"（帖子）"))+'</div><div class="fpb">'+esc(p.body)+'</div>'
    +(p.cp?'<span class="fcptag">💞 '+esc(p.cp[0])+' × '+esc(p.cp[1])+'</span>':'')
    +'<span class="fmeta"><i data-fa="like" data-id="'+p.id+'" data-f="-1" class="'+(p.likedByMe?"on":"")+'">♥ '+(p.likes+(p.likedByMe?1:0))+'</i><i>💬 '+p.replies.length+'</i>'+(p.hot?'<i class="hot">🔥 热帖</i>':'')+'<i class="brd">'+fBoardName(p.board)+'</i></span></div>';
 }
@@ -3738,7 +3993,7 @@ VIEWS.forumPost=function(id){
   if(!p)return nav("帖子")+'<div class="abody"><div class="empty">帖子不在了</div></div>';
   p.read=true;save();
   var op='<div class="fop"><div class="fhd">'+fAv(p.author)+fName(p.author)+'<span class="ftm">'+agoText(p.ts)+'</span></div>'
-   +'<div class="fpt">'+esc(p.title)+'</div>'+(p.cp?'<span class="fcptag">💞 '+esc(p.cp[0])+' × '+esc(p.cp[1])+'</span>':'')
+   +'<div class="fpt">'+(p._pending?'<span class="fpend">正在生成…</span>':esc(p.title||"（帖子）"))+'</div>'+(p.cp?'<span class="fcptag">💞 '+esc(p.cp[0])+' × '+esc(p.cp[1])+'</span>':'')
    +'<div class="fbub notme">'+esc(p.body)+fHearts()+'</div>'
    +'<span class="fmeta"><i data-fa="like" data-id="'+p.id+'" data-f="-1" class="'+(p.likedByMe?"on":"")+'">♥ '+(p.likes+(p.likedByMe?1:0))+'</i><i data-fa="save" data-id="'+p.id+'" class="'+(p.saved?"on":"")+'">'+(p.saved?"★ 已收藏":"☆ 收藏")+'</i><i>💬 '+p.replies.length+' 楼</i></span></div>';
   var fl=p.replies.map(function(r){var mine=r.author.kind==="me";
@@ -3767,7 +4022,16 @@ VIEWS.forumPost.after=function(el){
 function ffind(id){return forum().posts.filter(function(p){return p.id===id})[0]}
 function forumLike(id,f){var p=ffind(id);if(!p)return;if(f==-1)p.likedByMe=!p.likedByMe;else{var r=p.replies.filter(function(x){return x.floor==f})[0];if(r)r.likedByMe=!r.likedByMe}save();renderView(false)}
 function forumSave(id){var p=ffind(id);if(!p)return;p.saved=!p.saved;save();renderView(false);toast(p.saved?"已收藏":"取消收藏")}
-function forumMore(id){var p=ffind(id);if(!p)return;for(var i=0;i<5;i++){var ra=null,txt;if(allChars().length&&Math.random()<0.4){var co=fCharReply(p.author.kind==="char"?(fCharRef(p.author.nick)||{}).c&&fCharRef(p.author.nick).c.id:null);if(co){ra={kind:"char",nick:nickOf(co.c)};txt=charForumReplyText(co.c,p.board)}}if(!ra){ra={kind:"netizen",nick:frnd(FNAME)};txt=Math.random()<0.18?frnd(FNOISE):frnd(FPOOL[p.board]||FPOOL.tree)}p.replies.push({author:ra,text:txt,ts:Date.now(),likes:Math.floor(Math.random()*9),likedByMe:false,floor:p.replies.length+1})}save();renderView(false);toast("又刷出 5 条评论")}
+function forumMore(id){var p=ffind(id);if(!p)return;if(!hasKey()){toast("需要先在「设置」里填 API Key");return}
+  var todo=5,left=todo;
+  function fin(){if(--left<=0){save();renderView(false)}}
+  for(var i=0;i<todo;i++){
+    var co=(allChars().length&&Math.random()<0.4)?fCharReply(p.author.kind==="char"?(fCharRef(p.author.nick)||{}).c&&fCharRef(p.author.nick).c.id:null):null;
+    if(co){var cc=co.c;aiSay(cc,"论坛评论","在「"+fBoardName(p.board)+"」看到《"+(p.title||"帖子")+"》，以你的人设回一条评论，一句话",function(t){p.replies.push({author:{kind:"char",nick:nickOf(cc)},text:t||"……",ts:Date.now(),likes:Math.floor(Math.random()*9),likedByMe:false,floor:p.replies.length+1});fin()})}
+    else{var nz=fNetizen();aiSay(nz,"论坛评论","给《"+(p.title||"帖子")+"》回一条短评，一句话",function(t){p.replies.push({author:{kind:"netizen",nick:nz.name},text:t||"……",ts:Date.now(),likes:Math.floor(Math.random()*9),likedByMe:false,floor:p.replies.length+1});fin()})}
+  }
+  toast("正在刷评论…");
+}
 function forumSend(id){var p=ffind(id);if(!p)return;var tx=document.getElementById("frtx");if(!tx)return;var v=(tx.value||"").trim();if(!v){toast("说点什么嘛");return}
   p.replies.push({author:{kind:"me",nick:fAlias().nick},text:v,ts:Date.now(),likes:0,likedByMe:false,floor:p.replies.length+1,quote:p.author.kind!=="me"?p.author.nick:null});save();renderView(false);
   if(p.author.kind==="char"&&!forum().reflowed[p.id]){forum().reflowed[p.id]=1;save();
@@ -3823,8 +4087,8 @@ function forumPublish(){
   var F=forum(),al=fAlias();
   var np={id:"fp"+(F.seq++),board:b,author:{kind:"me",nick:al.nick},title:ti,body:bo||"（没写正文）",ts:Date.now(),likes:0,likedByMe:false,saved:false,read:true,pinned:false,hot:false,replies:[]};
   if(b==="cp"){var A=document.getElementById("fcA").value,B=document.getElementById("fcB").value;var oa=null,ob=null;allChars().forEach(function(o){if(o.c.id===A)oa=o.c;if(o.c.id===B)ob=o.c});if(oa&&ob&&oa!==ob)np.cp=[nickOf(oa),nickOf(ob)]}
-  np.replies.push({author:{kind:"netizen",nick:frnd(FNAME)},text:frnd(FPOOL[b]||FPOOL.tree),ts:Date.now(),likes:0,likedByMe:false,floor:1});
   F.posts.unshift(np);FBOARD="all";save();closePanel();go("forumPost",np.id);toast("发布成功");
+  if(hasKey()){var nz=fNetizen();aiSay(nz,"论坛评论","给《"+ti+"》回一条短评，一句话",function(t){np.replies.push({author:{kind:"netizen",nick:nz.name},text:t||"沙发",ts:Date.now(),likes:0,likedByMe:false,floor:1});save();try{if(STACK.length&&STACK[STACK.length-1].v==="forumPost"&&STACK[STACK.length-1].a===np.id)renderView(false)}catch(e){}})}
 }
 function forumMe(){
   var al=fAlias();
@@ -4020,7 +4284,10 @@ function refreshGLog(g,c){var b=$("#glog");if(!b)return;b.innerHTML=gLogHTML(g,c
 function gameSayPrompt(g,c){
   var gt=(typeof GNAME!=="undefined"&&GNAME[g.kind])||"游戏";
   var mem=g.players&&g.players.length?g.players.map(function(p){return p.name}).join("、"):"";
-  return "你正在扮演「"+(c.name||"TA")+"」，人设："+(c.persona||"")+"。现在你在和「我」玩「"+gt+"」"+(mem?("，同桌："+mem):"")+"。用 TA 的语气说话，贴合人设、短促自然、口语化，不要解释规则、不要加引号或前缀。";
+  var out="你正在扮演「"+(c.name||"TA")+"」，人设："+(c.persona||"")+"。"+(typeof relCtx==="function"?relCtx(c):"")+"现在你在和「我」玩「"+gt+"」"+(mem?("，同桌："+mem):"")+"。用 TA 的语气说话，贴合人设、短促自然、口语化，不要解释规则、不要加引号或前缀。";
+  if(typeof worldCtx==="function")out+="\n此刻时间与天气："+worldCtx()+"（可自然带入，别复述）。";
+  if(typeof memDigest==="function"&&c.id){var md=memDigest(c.id);if(md)out+="\n【你的近期记忆（跨所有场景，保持一致别矛盾）】\n"+md;}
+  return out;
 }
 /* 游戏里 TA 的台词：先用固定句占位，有 API Key 时再用 AI 按人设现编覆盖 */
 function gTaSay(g,pool,sp,cid){
@@ -4031,7 +4298,7 @@ function gTaSay(g,pool,sp,cid){
   if(c&&c.persona&&S.settings&&S.settings.apiKey){
     var ctx=[{role:"system",content:gameSayPrompt(g,c)},
       {role:"user",content:"（游戏里 TA 刚说了一句：「"+text+"」。保持同样的意思和时机，用 TA 的人设把它重说一句，不超过 24 字，只输出这句话本身）"}];
-    aiCall(ctx,function(d){if(d){e.t=d;refreshGLog(g,c)}}).catch(function(){});
+    aiCall(ctx,function(d){if(d){e.t=d;refreshGLog(g,c)}}).then(function(){if(e.t&&e.t!==text&&c.id&&typeof memAdd==="function")memAdd(c.id,"游戏",e.t)}).catch(function(){});
   }
   return e;
 }
@@ -4382,7 +4649,7 @@ function gMenu(){
           return '<div class="lg" style="padding:7px 0;border-bottom:1px solid var(--line)"><b>'+esc(c.note||c.name||"TA")+"</b> · "+esc(d.text)
             +'<div style="font-size:11px;color:var(--sub);margin-top:2px">'+new Date(d.ts).toLocaleString()+"</div></div>"}).join("")+"</div>"
           :'<div class="empty">还没有打完的对局</div>')
-       +'<div style="font-size:12px;color:var(--sub);margin:10px 0 14px">打完的每一场会留一行摘要，正式版会带进 TA 的记忆里；过程原文不存。</div>'
+       +'<div style="font-size:12px;color:var(--sub);margin:10px 0 14px">打完的每一场会留一行摘要，并带进 TA 的记忆里；过程原文不存。</div>'
        +'<button class="btnBig" onclick="closePanel()">关闭</button>')},
     quit:function(){gExit()}
   };
