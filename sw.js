@@ -1,5 +1,5 @@
 /* 小岛 · 离线缓存（预缓存 shell；运行时 cache-first + 后台更新） */
-var VER = "xd-island-v14";
+var VER = "xd-island-v16";
 var SHELL = ["./", "./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png",
              "./icon-maskable-192.png", "./icon-maskable-512.png", "./apple-touch-icon.png"];
 

@@ -2095,7 +2095,7 @@ function newChatMenu(){sheet([{t:"新建角色",k:"nc"},{t:"新建对话（选�
 </script>
 <script>
 "use strict";
-var APP_VER="xd-island-v14";   // 与 sw.js 的 VER 保持一致，用于确认已安装版本是否更新
+var APP_VER="xd-island-v16";   // 与 sw.js 的 VER 保持一致，用于确认已安装版本是否更新
 /* =========================================================
    黑白 + 低饱和马卡龙 · 系统层（桌面 / 锁屏 / 密码 / 小组件 / 新 App）
    ========================================================= */
@@ -2312,6 +2312,7 @@ function imSharedLore(){
     return "【世界观（人间游所有角色共享）】\n"+(t.length>2600?t.slice(0,2600)+"…":t);
   }catch(e){return ""}
 }
+var RP_CHAT_RULE="【角色扮演模式·最高优先级，覆盖上文关于段数与分段的所有格式要求】① 全程用第一人称「我」指代你扮演的主角，绝不用第三人称称呼主角自己。② 主角在同一次回复里的连续反应必须写成同一段，禁止把一个角色的反应拆成多段或拆成多条消息。③ 每次回复总字数不超过 300 字。④ 只有当剧情确实需要临时出现的配角时，才按角色分段：不同角色各占一段；每个配角那一段的正文最前面用方括号标注配角名，例如「[店家] ……」；你扮演的主角本身不需要写任何名字前缀。⑤ 配角完全由你依当前剧情即时生成，用完即弃，不需要单独设定，也不要在后续里刻意保持或回忆配角信息。";
 (function(){
   if(typeof buildCtx!=="function")return;
   var _bc=buildCtx;
@@ -2323,6 +2324,9 @@ function imSharedLore(){
       if(wl)ins.push({role:"system",content:wl});
       var at=1;while(at<out.length&&out[at]&&out[at].role==="system")at++;
       Array.prototype.splice.apply(out,[at,0].concat(ins));
+    }else if(MODE==="rp"){
+      var at2=1;while(at2<out.length&&out[at2]&&out[at2].role==="system")at2++;
+      out.splice(at2,0,{role:"system",content:RP_CHAT_RULE});
     }
     return out;
   };
@@ -2350,6 +2354,11 @@ function paintSBar(){
   var a=el.querySelector(".sb-t");if(a)a.textContent=t;
   var b=el.querySelector(".sb-b");if(b)b.innerHTML=battHTML();
 }
+function bgAlphaOf(c){
+  var bg=(c&&c.bg)||{},bs=S.settings.chatBg||{};
+  var a=bg.alpha!=null?bg.alpha:(bs.alpha!=null?bs.alpha:1);
+  return (a===""||a==null||isNaN(a))?1:+a;
+}
 (function(){
   if(typeof VIEWS!=="object"||!VIEWS.chat)return;
   var _vc=VIEWS.chat;
@@ -2358,8 +2367,11 @@ function paintSBar(){
     var s=sessById(sid);
     if(s&&s.group&&MODE==="im")return groupChatHTML(s);
     var html=String(_vc(sid));
+    // 气泡不透明度：per-chat 内联到 chatwrap，避免全局泄漏（var 会向下继承到 .bub）
+    var _c=s?charById(s.charId):null;
+    html=html.replace('<div class="chatwrap">','<div class="chatwrap" style="--bubbleAlpha:'+bgAlphaOf(_c)+'">');
     if(MODE==="im"){
-      html=html.replace('<div class="chatwrap">','<div class="chatwrap"><div class="sbar" id="sbar"><span class="sb-t"></span><span class="sb-b"></span></div>');
+      html=html.replace('<div class="chatwrap" style="--bubbleAlpha:'+bgAlphaOf(_c)+'">','<div class="chatwrap" style="--bubbleAlpha:'+bgAlphaOf(_c)+'"><div class="sbar" id="sbar"><span class="sb-t"></span><span class="sb-b"></span></div>');
       html=html.replace('<div class="comp">',sayBtnHTML()+'<div class="comp">');
     }
     return html;
@@ -2416,7 +2428,7 @@ function groupChatHTML(s){
   var bs=S.settings.chatBg||{};
   var mem=(s.charIds||[]).map(function(id){var o=charAny(id);return o&&o.c}).filter(Boolean);
   var sub=mem.map(function(c){return displayNameOf(c)}).join("、");
-  return '<div class="chatwrap"><div class="cbg" style="background:var(--page);--mask:'+((bs.mask!=null)?bs.mask:.28)+'"></div>'
+  return '<div class="chatwrap" style="--bubbleAlpha:'+bgAlphaOf(null)+'"><div class="cbg" style="background:var(--page);--mask:'+((bs.mask!=null)?bs.mask:.28)+'"></div>'
    +'<div class="sbar" id="sbar"><span class="sb-t"></span><span class="sb-b"></span></div>'
    +'<div class="nav" style="background:transparent"><button class="btn" onclick="toHome()">'+svg("back")+'</button>'
    +'<div class="t">'+esc(s.title||"群聊")+'<small class="gsub">'+esc(sub)+'</small></div>'
@@ -4118,10 +4130,18 @@ function forumSaveMe(){
    键盘顶起：手机端把 #phone 锁成固定层，高度跟随 visualViewport
    （沙箱 WebView 不支持 visualViewport，会自动退回 100vh，正式版 Chrome 生效）
    ========================================================= */
+function kbScrollChat(){
+  var box=$("#msgs");if(!box)return;
+  var go=function(){try{box.scrollTop=box.scrollHeight}catch(e){}};
+  go();
+  if(window.requestAnimationFrame)requestAnimationFrame(go);else setTimeout(go,0);
+  setTimeout(go,140);setTimeout(go,300);setTimeout(go,520);
+}
 function kbFit(){
   var ph=$("#phone");if(!ph)return;
   var mobile=window.matchMedia&&window.matchMedia("(max-width:599px)").matches;
   var vv=window.visualViewport;
+  var ae=document.activeElement,chatFocus=ae&&ae.id==="inp";
   if(mobile){
     var h=vv?Math.max(240,Math.round(vv.height)):0;
     ph.style.height=(h?h+"px":"100vh");
@@ -4129,8 +4149,10 @@ function kbFit(){
     try{window.scrollTo(0,0)}catch(e){}
     var pg=getComputedStyle(ph).getPropertyValue("--page").trim();
     document.body.style.background=pg||"";
+    if(chatFocus)kbScrollChat();   // 键盘顶起时把最新消息贴底，前面记录同步上移可见
   }else{
     ph.style.height="";ph.style.top="";ph.style.left="";document.body.style.background="";
+    if(chatFocus)kbScrollChat();
   }
 }
 function initKb(){
@@ -4138,7 +4160,7 @@ function initKb(){
   if(vv){try{vv.addEventListener("resize",kbFit);vv.addEventListener("scroll",kbFit)}catch(e){}}
   window.addEventListener("resize",kbFit);
   document.addEventListener("focusin",function(){var t=document.activeElement;
-    if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"))kbFit()});
+    if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA")){kbFit();if(t.id==="inp"){setTimeout(kbFit,80);setTimeout(kbScrollChat,80);setTimeout(kbScrollChat,260)}}});
   document.addEventListener("focusout",function(){setTimeout(kbFit,150)});
   kbFit();
 }
@@ -4271,6 +4293,98 @@ function finishBoot(){
   setInterval(function(){tick();paintClock();renderWidget()},30000);
   window.addEventListener("resize",function(){paintClock()});
 }
+
+/* =========================================================
+   聊天背景：仅「从相册上传」+ 遮罩透明度 + 气泡透明度（可反复改）
+   —— 覆写基座 bgPanel/saveBg/globalBg/bgPicker，两个模式通用
+   ========================================================= */
+function bgThumbHTML(dataUrl){
+  return dataUrl
+    ? '<img src="'+dataUrl+'" style="width:100%;max-height:210px;object-fit:cover;border-radius:14px;display:block">'
+    : '<div style="border:1.6px dashed var(--line);border-radius:14px;padding:34px 16px;text-align:center;color:var(--sub);font-size:13px">还没有背景图<br>点下面的按钮从相册选一张</div>';
+}
+/* 角色专属背景面板：只从相册选图 + 遮罩 + 气泡透明度 */
+function bgPanel(c){
+  if(!c)return;
+  var b=c.bg||(c.bg={});
+  var cur=b.img?img(b.img):"";
+  var maskV=(b.mask!=null&&b.mask!=="")?b.mask:.28;
+  var alphaV=(b.alpha!=null&&b.alpha!=="")?b.alpha:.9;
+  panel('<h3 style="font-size:19px">聊天背景</h3>'
+   +'<div style="color:var(--sub);font-size:13px;margin:6px 0 12px">给「'+esc(c.name)+'」配一张专属聊天背景，只从相册选图，可以随时换一张或移除。</div>'
+   +'<div id="bgThumb" style="margin:0 0 14px">'+bgThumbHTML(cur)+'</div>'
+   +'<button class="btnBig" id="bgPickBtn">'+(cur?"换一张图":"从相册选一张图")+'</button>'
+   +(cur?'<button class="btnBig ghost" id="bgClearBtn">移除背景图</button>':"")
+   +'<div class="fld" style="margin-top:14px"><label>背景遮罩浓度（字不清楚就加大）</label><input type="range" id="bgMaskInp" min="0" max="0.8" step="0.04" value="'+maskV+'"></div>'
+   +'<div class="fld"><label>气泡不透明度（调小更通透，能透出背景）</label><input type="range" id="bgAlphaInp" min="0.15" max="1" step="0.05" value="'+alphaV+'"></div>'
+   +'<button class="btnBig" onclick="saveBg(\''+c.id+'\')">保存</button>'
+   +'<button class="btnBig ghost" onclick="closePanel()">取消</button>');
+  var sync=function(){var m=$("#bgMaskInp"),a=$("#bgAlphaInp");if(m)b.mask=+m.value;if(a)b.alpha=+a.value;};
+  $("#bgPickBtn").onclick=function(){
+    sync();
+    pickImage(function(d){imgPut("bg_"+uid(),d).then(function(id){b.img=id;b.type="img";sync();bgPanel(c);toast("已选好背景图，记得点保存")})},1400,.82);
+  };
+  var cl=$("#bgClearBtn");
+  if(cl)cl.onclick=function(){sync();b.img="";b.type="none";bgPanel(c);toast("已移除背景图，记得点保存");};
+}
+function saveBg(cid){
+  var c=charById(cid);if(!c)return;
+  c.bg=c.bg||{};
+  var m=$("#bgMaskInp"),a=$("#bgAlphaInp");
+  if(m)c.bg.mask=+m.value;
+  if(a)c.bg.alpha=+a.value;
+  c.bg.type=c.bg.img?"img":"none";
+  save();closePanel();renderView(false);toast("背景已更新");
+}
+/* 默认聊天背景：同样只从相册选图 */
+function globalBg(){
+  var b=S.settings.chatBg||(S.settings.chatBg={});
+  var cur=b.img?img(b.img):"";
+  var maskV=(b.mask!=null&&b.mask!=="")?b.mask:.28;
+  var alphaV=(b.alpha!=null&&b.alpha!=="")?b.alpha:.9;
+  panel('<h3 style="font-size:19px">默认聊天背景</h3>'
+   +'<div style="color:var(--sub);font-size:13px;margin:6px 0 12px">没有单独设置背景的角色按这里走。只从相册选图，可随时换或移除。</div>'
+   +'<div id="bgThumb" style="margin:0 0 14px">'+bgThumbHTML(cur)+'</div>'
+   +'<button class="btnBig" id="bgPickBtn">'+(cur?"换一张图":"从相册选一张图")+'</button>'
+   +(cur?'<button class="btnBig ghost" id="bgClearBtn">移除背景图</button>':"")
+   +'<div class="fld" style="margin-top:14px"><label>背景遮罩浓度</label><input type="range" id="bgMaskInp" min="0" max="0.8" step="0.04" value="'+maskV+'"></div>'
+   +'<div class="fld"><label>气泡不透明度</label><input type="range" id="bgAlphaInp" min="0.15" max="1" step="0.05" value="'+alphaV+'"></div>'
+   +'<button class="btnBig" id="bgSaveBtn">保存</button>'
+   +'<button class="btnBig ghost" onclick="closePanel()">取消</button>');
+  var sync=function(){var m=$("#bgMaskInp"),a=$("#bgAlphaInp");if(m)b.mask=+m.value;if(a)b.alpha=+a.value;};
+  $("#bgPickBtn").onclick=function(){
+    sync();
+    pickImage(function(d){imgPut("bg_"+uid(),d).then(function(id){b.img=id;b.type="img";sync();globalBg();toast("已选好背景图，记得点保存")})},1400,.82);
+  };
+  var cl=$("#bgClearBtn");
+  if(cl)cl.onclick=function(){sync();b.img="";b.type="none";globalBg();toast("已移除背景图，记得点保存");};
+  $("#bgSaveBtn").onclick=function(){
+    b.type=b.img?"img":"none";
+    var m=$("#bgMaskInp"),a=$("#bgAlphaInp");
+    if(m)b.mask=+m.value;if(a)b.alpha=+a.value;
+    save();closePanel();renderView(false);toast("默认背景已保存");
+  };
+}
+/* 角色编辑页里的背景：简化为「从相册选一张」，不再有 4 来源 chip */
+function bgPicker(c){
+  var b=c.bg||{},cur=b.img?img(b.img):"";
+  return '<div style="display:flex;align-items:center;gap:12px">'
+   +'<div id="ceBgThumb" style="flex:1">'+bgThumbHTML(cur)+'</div>'
+   +'<button type="button" class="btn" style="width:auto;flex:0 0 auto" id="ceBgBtn">'+(cur?"换图":"从相册选图")+'</button>'
+   +(cur?'<button type="button" class="btn ghost" style="width:auto;flex:0 0 auto" id="ceBgClear">移除</button>':"")
+   +'</div>';
+}
+if(typeof editChar==="function"){
+  var _editChar0=editChar;
+  editChar=function(id){
+    _editChar0(id);
+    var btn=$("#ceBgBtn");
+    if(btn)btn.onclick=function(){var self=CD;pickImage(function(d){imgPut("bg_"+uid(),d).then(function(id){if(!self)return;self.bg=self.bg||{};self.bg.img=id;self.bg.type="img";var th=$("#ceBgThumb"),bb=$("#ceBgBtn"),cc=$("#ceBgClear");if(th)th.innerHTML=bgThumbHTML(img(id));if(bb)bb.textContent="换图";if(!cc){var t=$("#ceBg");if(t){var b2=document.createElement("button");b2.type="button";b2.className="btn ghost";b2.style.cssText="width:auto;flex:0 0 auto";b2.id="ceBgClear";b2.textContent="移除";b2.onclick=function(){if(CD&&CD.bg){CD.bg.img="";CD.bg.type="none";}var tt=$("#ceBgThumb"),bt=$("#ceBgBtn");if(tt)tt.innerHTML=bgThumbHTML("");if(bt)bt.textContent="从相册选图";var x=$("#ceBgClear");if(x)x.remove();};t.querySelector("div").appendChild(b2);}}})},1400,.82)};
+    var cc=$("#ceBgClear");
+    if(cc)cc.onclick=function(){if(CD&&CD.bg){CD.bg.img="";CD.bg.type="none";}var th=$("#ceBgThumb"),bt=$("#ceBgBtn");if(th)th.innerHTML=bgThumbHTML("");if(bt)bt.textContent="从相册选图";cc.remove();};
+  };
+}
+
 boot2();
 
 /* =========================================================
